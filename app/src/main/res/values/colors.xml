@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_obsidian">#0A0B0E</color>
+    <color name="bg_surface">#14161B</color>
+    <color name="bg_surface_elevated">#1B1E25</color>
+    <color name="bg_input">#0F1115</color>
+    <color name="border_subtle">#252A34</color>
+    <color name="border_active">#1D9BF0</color>
+
+    <color name="text_primary">#F4F6F9</color>
+    <color name="text_secondary">#8E96A4</color>
+    <color name="text_tertiary">#626B79</color>
+    <color name="text_on_light">#0A0B0E</color>
+
+    <color name="accent_white">#F4F6F9</color>
+    <color name="accent_blue">#1D9BF0</color>
+    <color name="accent_blue_soft">#1E1D9BF0</color>
+    <color name="accent_green">#22C55E</color>
+    <color name="accent_green_soft">#1E22C55E</color>
+    <color name="accent_amber">#F59E0B</color>
+    <color name="accent_amber_soft">#1EF59E0B</color>
+    <color name="accent_red">#EF4444</color>
+    <color name="accent_red_soft">#1EEF4444</color>
+    <color name="ripple_light">#24FFFFFF</color>
+    <color name="ripple_dark">#22000000</color>
+    <color name="ic_launcher_background">#0A0B0E</color>
+</resources>

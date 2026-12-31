@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content">
+
+    <!-- Stashed Edge Tab (Samsung-style peeking handle when tucked to left/right edge) -->
+    <LinearLayout
+        android:id="@+id/pipEdgeTab"
+        android:layout_width="28dp"
+        android:layout_height="76dp"
+        android:background="@drawable/bg_pip_tab_right"
+        android:elevation="14dp"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvEdgeArrow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-bold"
+            android:text="‹"
+            android:textColor="#9BC4FF"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/tvEdgeBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:fontFamily="sans-serif-bold"
+            android:text="X"
+            android:textColor="#E2E8F0"
+            android:textSize="9.5sp" />
+    </LinearLayout>
+
+    <!-- Sleek Resizable KSP-Style Floating Mini Window -->
+    <FrameLayout
+        android:id="@+id/pipPanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_pip_panel"
+        android:elevation="16dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="14dp"
+            android:paddingTop="11dp"
+            android:paddingBottom="12dp">
+
+            <!-- Top Row: Drag anywhere here — matches screenshot header -->
+            <LinearLayout
+                android:id="@+id/pipDragHandle"
+                android:layout_width="match_parent"
+                android:layout_height="26dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:contentDescription="XDrop"
+                    android:src="@drawable/ic_pip_tile"
+                    app:tint="#E2E8F0" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="7dp"
+                    android:fontFamily="sans-serif-black"
+                    android:text="XDrop"
+                    android:textColor="#F4F6F9"
+                    android:textSize="13.5sp" />
+
+                <TextView
+                    android:id="@+id/pipTvPercent"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-bold"
+                    android:gravity="end"
+                    android:text="대기"
+                    android:textColor="#9BC4FF"
+                    android:textSize="13sp" />
+
+                <ImageButton
+                    android:id="@+id/pipBtnStash"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="6dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="옆으로 치우기"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_minimize" />
+
+                <ImageButton
+                    android:id="@+id/pipBtnOpenApp"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="앱 열기"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_open_app" />
+
+                <ImageButton
+                    android:id="@+id/pipBtnClose"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="닫기"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_close" />
+            </LinearLayout>
+
+            <!-- Sleek Progress Bar -->
+            <ProgressBar
+                android:id="@+id/pipProgress"
+                style="@android:style/Widget.ProgressBar.Horizontal"
+                android:layout_width="match_parent"
+                android:layout_height="5dp"
+                android:layout_marginTop="7dp"
+                android:indeterminateTint="#4FA8FF"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/progress_pip_slim" />
+
+            <!-- Status Line + Stop -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/pipTvStatus"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="0개 대기 중 · 링크 붙여넣기"
+                    android:textColor="#AEB6C6"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/pipBtnStop"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-bold"
+                    android:paddingHorizontal="5dp"
+                    android:text="중지"
+                    android:textColor="#EF4444"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/pipBtnToggleInput"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-bold"
+                    android:paddingHorizontal="5dp"
+                    android:text="입력"
+                    android:textColor="#9BC4FF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Compact Expandable Direct Input Section -->
+            <LinearLayout
+                android:id="@+id/pipInputSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="vertical"
+                android:visibility="visible">
+
+                <com.xdrop.downloader.ui.PasteFriendlyEditText
+                    android:id="@+id/pipEtLinks"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_input"
+                    android:gravity="center_vertical|start"
+                    android:hint="링크 여러 개 붙여넣기 / @user"
+                    android:importantForAutofill="no"
+                    android:inputType="textMultiLine"
+                    android:imeOptions="flagNoExtractUi"
+                    android:maxLines="3"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="6dp"
+                    android:textColor="#F4F6F9"
+                    android:textColorHint="#626B79"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/pipBtnPasteGo"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1.1"
+                        android:background="@drawable/bg_btn_blue"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="sans-serif-bold"
+                        android:gravity="center"
+                        android:text="클립보드 받기"
+                        android:textColor="#F4F6F9"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/pipBtnDownload"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="0.8"
+                        android:background="@drawable/bg_btn_primary"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="sans-serif-black"
+                        android:gravity="center"
+                        android:text="받기"
+                        android:textColor="#0A0B0E"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Bottom-Right Corner Resize Grip -->
+        <ImageView
+            android:id="@+id/pipResizeHandle"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_gravity="bottom|end"
+            android:contentDescription="크기 조절"
+            android:padding="2dp"
+            android:src="@drawable/ic_resize_handle" />
+    </FrameLayout>
+
+</FrameLayout>

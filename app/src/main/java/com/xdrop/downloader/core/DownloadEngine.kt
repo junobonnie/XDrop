@@ -1,0 +1,832 @@
+package com.xdrop.downloader.core
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import com.xdrop.downloader.data.DownloadStatus
+import com.xdrop.downloader.data.DownloadTask
+import com.xdrop.downloader.data.EngineSnapshot
+import com.xdrop.downloader.data.HistoryEntry
+import com.xdrop.downloader.data.LinkType
+import com.xdrop.downloader.data.MediaItem
+import com.xdrop.downloader.data.MediaKind
+import com.xdrop.downloader.data.ParsedLink
+import com.xdrop.downloader.data.SettingsStore
+import com.xdrop.downloader.data.UserSettings
+import com.xdrop.downloader.service.DownloadService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.coroutineContext
+
+class DownloadEngine private constructor(private val appContext: Context) {
+
+    val settingsStore = SettingsStore(appContext)
+    val resolver = XMediaResolver()
+    private val webViewFetcher = WebViewMediaFetcher(appContext)
+    private val saver = MediaStoreSaver(appContext)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateMutex = Mutex()
+    private val seenTaskIds = ConcurrentHashMap.newKeySet<String>()
+    private val failedLinks = ConcurrentHashMap<String, ParsedLink>()
+    private val pendingLinks = Channel<ParsedLink>(capacity = Channel.UNLIMITED)
+    private val taskMap = LinkedHashMap<String, DownloadTask>()
+
+    private var activeBatchJob: Job? = null
+    private val activeResolvers = AtomicInteger(0)
+    private val activeDownloads = AtomicInteger(0)
+
+    private val _snapshot = MutableStateFlow(
+        EngineSnapshot(history = settingsStore.history.value)
+    )
+    val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
+
+    init {
+        scope.launch {
+            settingsStore.history.collect { hist ->
+                _snapshot.update { it.copy(history = hist) }
+            }
+        }
+    }
+
+    /**
+     * Parses raw text (multi-line links, shared tweets, direct URLs, @handles),
+     * starts the foreground DownloadService, and enqueues everything immediately.
+     */
+    fun enqueueFromText(rawText: String): List<ParsedLink> {
+        val links = LinkParser.extractLinks(rawText)
+        if (links.isEmpty()) return emptyList()
+        enqueueLinks(links)
+        return links
+    }
+
+    fun enqueueLinks(links: List<ParsedLink>) {
+        if (links.isEmpty()) return
+        ensureServiceStarted()
+        links.forEach { pendingLinks.trySend(it) }
+        ensureProcessorRunning()
+    }
+
+    fun retryFailed() {
+        scope.launch {
+            val linksToReresolve = ArrayList<ParsedLink>()
+            val mediaToRetry = ArrayList<MediaItem>()
+
+            stateMutex.withLock {
+                val failedEntries = taskMap.values
+                    .filter { it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELLED }
+                for (task in failedEntries) {
+                    val savedLink = failedLinks.remove(task.id)
+                    if (savedLink != null) {
+                        taskMap.remove(task.id)
+                        seenTaskIds.remove(task.id)
+                        linksToReresolve.add(savedLink)
+                    } else {
+                        taskMap[task.id] = DownloadTask(
+                            id = task.id,
+                            media = task.media,
+                            status = DownloadStatus.QUEUED
+                        )
+                        mediaToRetry.add(task.media)
+                    }
+                }
+                val totalRetry = linksToReresolve.size + mediaToRetry.size
+                if (totalRetry > 0) {
+                    emitSnapshotLocked(statusOverride = "실패 항목 ${totalRetry}개 재시도 중")
+                }
+            }
+
+            if (linksToReresolve.isNotEmpty()) {
+                enqueueLinks(linksToReresolve)
+            }
+            if (mediaToRetry.isNotEmpty()) {
+                ensureServiceStarted()
+                val semaphore = Semaphore(settingsStore.settings.value.maxConcurrency)
+                mediaToRetry.forEach { media ->
+                    scope.launch {
+                        semaphore.withPermit { downloadSingleItem(media) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelAll() {
+        activeBatchJob?.cancel()
+        activeBatchJob = null
+        while (pendingLinks.tryReceive().isSuccess) {
+            // drain
+        }
+        scope.launch {
+            stateMutex.withLock {
+                taskMap.entries.forEach { (id, task) ->
+                    if (task.status == DownloadStatus.QUEUED ||
+                        task.status == DownloadStatus.DOWNLOADING ||
+                        task.status == DownloadStatus.RESOLVING
+                    ) {
+                        taskMap[id] = task.copy(status = DownloadStatus.CANCELLED)
+                    }
+                }
+                activeResolvers.set(0)
+                activeDownloads.set(0)
+                emitSnapshotLocked(
+                    isRunningOverride = false,
+                    isScanningOverride = false,
+                    statusOverride = "다운로드가 중지되었습니다."
+                )
+            }
+        }
+    }
+
+    fun clearFinished() {
+        scope.launch {
+            stateMutex.withLock {
+                val toRemove = taskMap.entries
+                    .filter {
+                        it.value.status == DownloadStatus.COMPLETED ||
+                            it.value.status == DownloadStatus.SKIPPED ||
+                            it.value.status == DownloadStatus.CANCELLED ||
+                            it.value.status == DownloadStatus.FAILED
+                    }
+                    .map { it.key }
+                toRemove.forEach { key ->
+                    taskMap.remove(key)
+                    seenTaskIds.remove(key)
+                    failedLinks.remove(key)
+                }
+                emitSnapshotLocked()
+            }
+        }
+    }
+
+    private fun ensureServiceStarted() {
+        runCatching {
+            val intent = Intent(appContext, DownloadService::class.java).apply {
+                action = DownloadService.ACTION_START
+            }
+            ContextCompat.startForegroundService(appContext, intent)
+        }
+    }
+
+    private fun ensureProcessorRunning() {
+        if (activeBatchJob?.isActive == true) return
+        activeBatchJob = scope.launch {
+            val concurrency = settingsStore.settings.value.maxConcurrency.coerceIn(1, 4)
+            val downloadSemaphore = Semaphore(concurrency)
+            val childJobs = ArrayList<Job>()
+
+            try {
+                while (true) {
+                    val nextLink = pendingLinks.tryReceive().getOrNull() ?: break
+                    val resolveJob = launch {
+                        processLink(nextLink, downloadSemaphore)
+                    }
+                    childJobs.add(resolveJob)
+                }
+                // Wait for any newly added links while active child jobs run
+                while (true) {
+                    val activeChildren = childJobs.filter { it.isActive }
+                    val more = pendingLinks.tryReceive().getOrNull()
+                    if (more != null) {
+                        childJobs.add(launch { processLink(more, downloadSemaphore) })
+                        continue
+                    }
+                    if (activeChildren.isEmpty()) break
+                    activeChildren.first().join()
+                }
+            } catch (e: CancellationException) {
+                childJobs.forEach { it.cancel() }
+                throw e
+            } finally {
+                val finalSnapshot = stateMutex.withLock {
+                    activeResolvers.set(0)
+                    activeDownloads.set(0)
+                    val s = _snapshot.value
+                    val msg = buildString {
+                        append("완료 ${s.completedCount}")
+                        if (s.skippedCount > 0) append(" · 중복 건너뜀 ${s.skippedCount}")
+                        if (s.failedCount > 0) append(" · 실패 ${s.failedCount}")
+                    }
+                    emitSnapshotLocked(
+                        isRunningOverride = false,
+                        isScanningOverride = false,
+                        statusOverride = if (taskMap.isNotEmpty()) msg else "대기 중"
+                    )
+                    _snapshot.value
+                }
+                if (!finalSnapshot.isRunning) {
+                    DownloadService.notifyIdle(appContext, finalSnapshot.statusText)
+                }
+            }
+        }
+    }
+
+    private suspend fun processLink(link: ParsedLink, downloadSemaphore: Semaphore) {
+        activeResolvers.incrementAndGet()
+        updateScanStatus("링크 분석 중: ${shortLabel(link)}")
+        try {
+            val resolvedLink = if (link.type == LinkType.SHORT_LINK) {
+                val finalUrl = resolver.resolveShortLink(link.normalized)
+                LinkParser.parseSingleUrl(finalUrl)
+            } else {
+                link
+            }
+
+            val settings = settingsStore.settings.value
+            when (resolvedLink.type) {
+                LinkType.POST -> {
+                    val id = resolvedLink.statusId ?: throw IOException("게시물 ID를 확인할 수 없습니다.")
+                    val rawItems = try {
+                        resolver.resolvePost(
+                            statusId = id,
+                            authorHint = resolvedLink.username,
+                            includeQuote = settings.includeQuotedMedia
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (isAuthOrNotFoundError(e)) {
+                            if (XAuthManager.hasRequiredCookies()) {
+                                updateScanStatus("로그인 세션으로 게시물 조회 중: ${shortLabel(resolvedLink)}")
+                                webViewFetcher.fetchPostMedia(
+                                    statusId = id,
+                                    authorHint = resolvedLink.username,
+                                    includeQuote = settings.includeQuotedMedia
+                                )
+                            } else {
+                                addSyntheticFailure(
+                                    link = resolvedLink,
+                                    reason = "19금·비공개 게시물일 수 있습니다 — 탭하여 X 자동 연동",
+                                    needsLogin = true
+                                )
+                                return
+                            }
+                        } else {
+                            throw e
+                        }
+                    }
+
+                    val items = rawItems.filter { passesFilter(it, settings) }
+                    if (items.isEmpty()) {
+                        if (rawItems.isEmpty() && XAuthManager.hasRequiredCookies()) {
+                            updateScanStatus("로그인 세션으로 다시 확인 중: ${shortLabel(resolvedLink)}")
+                            val authItems = webViewFetcher.fetchPostMedia(
+                                statusId = id,
+                                authorHint = resolvedLink.username,
+                                includeQuote = settings.includeQuotedMedia
+                            ).filter { passesFilter(it, settings) }
+                            if (authItems.isNotEmpty()) {
+                                enqueueResolvedMedia(authItems, downloadSemaphore)
+                            } else {
+                                addSyntheticFailure(resolvedLink, "게시물 미디어를 찾지 못했습니다 (삭제되었거나 권한 제한).")
+                            }
+                        } else if (rawItems.isEmpty() && !XAuthManager.hasRequiredCookies()) {
+                            addSyntheticFailure(
+                                link = resolvedLink,
+                                reason = "19금·비공개 게시물일 수 있습니다 — 탭하여 X 자동 연동",
+                                needsLogin = true
+                            )
+                        } else {
+                            addSyntheticFailure(resolvedLink, "미디어가 없는 게시물이거나 필터로 제외되었습니다.")
+                        }
+                    } else {
+                        enqueueResolvedMedia(items, downloadSemaphore)
+                    }
+                }
+
+                LinkType.USER_MEDIA -> {
+                    val username = resolvedLink.username ?: throw IOException("유저명을 확인할 수 없습니다.")
+                    var foundAny = false
+                    var fxError: Exception? = null
+                    try {
+                        resolver.resolveUserMediaStream(
+                            screenName = username,
+                            maxPosts = settings.maxUserPosts,
+                            includeQuote = settings.includeQuotedMedia,
+                            onStatus = { status -> scope.launch { updateScanStatus(status) } },
+                            onPage = { pageItems, postsScanned, estimated ->
+                                val filtered = pageItems
+                                    .filter { passesFilter(it, settings) }
+                                    .map { it.copy(id = "${it.id}_user", fromUserLink = true) }
+                                if (filtered.isNotEmpty()) {
+                                    foundAny = true
+                                    enqueueResolvedMedia(filtered, downloadSemaphore)
+                                }
+                                val detail = if (estimated != null && estimated > 0) {
+                                    "@$username · 게시물 $postsScanned / 약 $estimated 스캔"
+                                } else {
+                                    "@$username · 게시물 $postsScanned 스캔"
+                                }
+                                stateMutex.withLock {
+                                    emitSnapshotLocked(detailOverride = detail)
+                                }
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        fxError = e
+                    }
+
+                    if (!foundAny) {
+                        if (XAuthManager.hasRequiredCookies()) {
+                            updateScanStatus("@$username 로그인 세션으로 스캔 중…")
+                            webViewFetcher.fetchUserMediaStream(
+                                screenName = username,
+                                maxPosts = settings.maxUserPosts,
+                                includeQuote = settings.includeQuotedMedia,
+                                onStatus = { status -> scope.launch { updateScanStatus(status) } },
+                                onPage = { pageItems, postsScanned ->
+                                    val filtered = pageItems
+                                        .filter { passesFilter(it, settings) }
+                                        .map { it.copy(id = "${it.id}_user", fromUserLink = true) }
+                                    if (filtered.isNotEmpty()) {
+                                        foundAny = true
+                                        enqueueResolvedMedia(filtered, downloadSemaphore)
+                                    }
+                                    stateMutex.withLock {
+                                        emitSnapshotLocked(detailOverride = "@$username · 게시물 $postsScanned 스캔")
+                                    }
+                                }
+                            )
+                            if (!foundAny) {
+                                addSyntheticFailure(
+                                    resolvedLink,
+                                    fxError?.message ?: "@$username 계정의 미디어를 찾지 못했습니다."
+                                )
+                            }
+                        } else if (fxError == null || isAuthOrNotFoundError(fxError)) {
+                            addSyntheticFailure(
+                                link = resolvedLink,
+                                reason = "19금·비공개 계정일 수 있습니다 — 탭하여 X 자동 연동",
+                                needsLogin = true
+                            )
+                        } else {
+                            throw fxError
+                        }
+                    }
+                }
+
+                LinkType.DIRECT_IMAGE,
+                LinkType.DIRECT_VIDEO,
+                LinkType.DIRECT_GIF -> {
+                    val items = resolver.resolveDirect(resolvedLink)
+                        .filter { passesFilter(it, settings) }
+                    if (items.isNotEmpty()) {
+                        enqueueResolvedMedia(items, downloadSemaphore)
+                    }
+                }
+
+                else -> {
+                    addSyntheticFailure(resolvedLink, "지원하지 않는 링크 형식입니다.")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            addSyntheticFailure(link, e.message ?: "링크 처리 중 오류가 발생했습니다.")
+        } finally {
+            val remaining = activeResolvers.decrementAndGet()
+            if (remaining <= 0) {
+                stateMutex.withLock {
+                    emitSnapshotLocked(isScanningOverride = false)
+                }
+            }
+        }
+    }
+
+    private suspend fun enqueueResolvedMedia(
+        items: List<MediaItem>,
+        downloadSemaphore: Semaphore
+    ) {
+        val added = ArrayList<MediaItem>()
+        stateMutex.withLock {
+            for (item in items) {
+                if (seenTaskIds.add(item.id)) {
+                    taskMap[item.id] = DownloadTask(
+                        id = item.id,
+                        media = item,
+                        status = DownloadStatus.QUEUED
+                    )
+                    added.add(item)
+                }
+            }
+            if (added.isNotEmpty()) {
+                emitSnapshotLocked(isRunningOverride = true)
+            }
+        }
+
+        // Launch downloads concurrently within semaphore limit
+        scope.launch {
+            val jobs = added.map { item ->
+                launch {
+                    downloadSemaphore.withPermit {
+                        downloadSingleItem(item)
+                    }
+                }
+            }
+            jobs.forEach { it.join() }
+        }.join()
+    }
+
+    private suspend fun downloadSingleItem(item: MediaItem) {
+        val settings = settingsStore.settings.value
+
+        val shouldConvertGif = item.kind == MediaKind.GIF &&
+            settings.convertGifToGif &&
+            (item.fileName.endsWith(".mp4", ignoreCase = true) || item.url.contains(".mp4", ignoreCase = true))
+        val targetItem = if (shouldConvertGif) {
+            val gifName = if (item.fileName.endsWith(".mp4", ignoreCase = true)) {
+                item.fileName.replace(Regex("\\.mp4$", RegexOption.IGNORE_CASE), ".gif")
+            } else {
+                "${item.fileName.substringBeforeLast('.')}.gif"
+            }
+            item.copy(
+                fileName = gifName,
+                mimeType = "image/gif"
+            )
+        } else {
+            item
+        }
+
+        if (settings.skipDuplicates) {
+            val existing = saver.findExistingUri(targetItem, settings.groupByUserFolder)
+            if (existing != null) {
+                stateMutex.withLock {
+                    taskMap[item.id] = DownloadTask(
+                        id = item.id,
+                        media = targetItem,
+                        status = DownloadStatus.SKIPPED,
+                        progress = 100,
+                        savedUri = existing.toString()
+                    )
+                    emitSnapshotLocked()
+                }
+                return
+            }
+        }
+
+        activeDownloads.incrementAndGet()
+        stateMutex.withLock {
+            taskMap[item.id] = (taskMap[item.id] ?: DownloadTask(item.id, targetItem)).copy(
+                media = targetItem,
+                status = DownloadStatus.DOWNLOADING,
+                progress = 0,
+                errorMessage = null
+            )
+            emitSnapshotLocked(
+                isRunningOverride = true,
+                detailOverride = "@${targetItem.username} · ${targetItem.fileName}"
+            )
+        }
+
+        val urlsToTry = listOfNotNull(item.url, item.fallbackUrl).distinct()
+        var lastError: Exception? = null
+
+        try {
+            for ((idx, candidateUrl) in urlsToTry.withIndex()) {
+                try {
+                    val reqBuilder = Request.Builder()
+                        .url(candidateUrl)
+                        .header("User-Agent", XMediaResolver.USER_AGENT)
+                        .header("Referer", "https://x.com/")
+                    if (candidateUrl.contains("twimg.com", ignoreCase = true) ||
+                        candidateUrl.contains("x.com", ignoreCase = true)
+                    ) {
+                        XAuthManager.getCookieHeader("https://x.com")?.let { cookie ->
+                            reqBuilder.header("Cookie", cookie)
+                        }
+                    }
+                    val req = reqBuilder.get().build()
+
+                    resolver.httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("다운로드 실패 (HTTP ${resp.code})")
+                        }
+                        val body = resp.body ?: throw IOException("빈 파일 응답입니다.")
+                        val total = body.contentLength()
+                        val resolvedMime = resp.header("Content-Type")
+                            ?.substringBefore(';')
+                            ?.trim()
+                            ?.takeIf { it.startsWith("image/") || it.startsWith("video/") }
+                            ?: item.mimeType
+
+                        val isActuallyMp4 = resolvedMime.startsWith("video/") ||
+                            candidateUrl.contains(".mp4", ignoreCase = true)
+
+                        val (actualItem, saved) = if (shouldConvertGif && isActuallyMp4) {
+                            val token = item.id.hashCode().toUInt().toString()
+                            val tmpMp4 = File(appContext.cacheDir, "xdrop_gif_$token.mp4")
+                            val tmpGif = File(appContext.cacheDir, "xdrop_gif_$token.gif")
+                            try {
+                                FileOutputStream(tmpMp4).use { out ->
+                                    val buffer = ByteArray(32 * 1024)
+                                    var readBytes = 0L
+                                    var lastEmit = 0L
+                                    val input = body.byteStream()
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count == -1) break
+                                        out.write(buffer, 0, count)
+                                        readBytes += count
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastEmit >= 350L) {
+                                            lastEmit = now
+                                            val pct = if (total > 0) ((readBytes * 40) / total).toInt().coerceIn(0, 40) else 20
+                                            updateTaskProgress(item.id, pct, readBytes, total)
+                                        }
+                                    }
+                                    out.flush()
+                                }
+
+                                val currentJob = coroutineContext[Job]
+                                val converted = try {
+                                    Mp4ToGifConverter.convertToFile(tmpMp4, tmpGif) { pct ->
+                                        if (currentJob?.isActive == false) {
+                                            throw CancellationException("다운로드가 취소되었습니다.")
+                                        }
+                                        val mapped = (40 + (pct * 55) / 100).coerceIn(40, 95)
+                                        updateTaskProgress(item.id, mapped, tmpMp4.length(), tmpMp4.length())
+                                    }
+                                    tmpGif.exists() && tmpGif.length() > 0L
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    false
+                                }
+
+                                if (converted) {
+                                    val gifSaved = tmpGif.inputStream().use { gifIn ->
+                                        saver.saveStream(
+                                            item = targetItem,
+                                            groupByUser = settings.groupByUserFolder,
+                                            inputStream = gifIn,
+                                            totalBytes = tmpGif.length()
+                                        ) { read, len ->
+                                            val pct = if (len > 0) (95 + ((read * 5) / len).toInt()).coerceIn(95, 100) else 98
+                                            updateTaskProgress(item.id, pct, read, len)
+                                        }
+                                    }
+                                    targetItem to gifSaved
+                                } else {
+                                    // Graceful fallback: save the downloaded MP4 untouched rather than failing
+                                    val fallbackMp4Item = item.copy(
+                                        mimeType = if (resolvedMime.startsWith("video/")) resolvedMime else "video/mp4"
+                                    )
+                                    val mp4Saved = tmpMp4.inputStream().use { mp4In ->
+                                        saver.saveStream(
+                                            item = fallbackMp4Item,
+                                            groupByUser = settings.groupByUserFolder,
+                                            inputStream = mp4In,
+                                            totalBytes = tmpMp4.length()
+                                        ) { read, len ->
+                                            val pct = if (len > 0) ((read * 100) / len).toInt().coerceIn(0, 100) else 100
+                                            updateTaskProgress(item.id, pct, read, len)
+                                        }
+                                    }
+                                    fallbackMp4Item to mp4Saved
+                                }
+                            } finally {
+                                runCatching { tmpMp4.delete() }
+                                runCatching { tmpGif.delete() }
+                            }
+                        } else {
+                            val directItem = item.copy(mimeType = resolvedMime)
+                            val directSaved = saver.saveStream(
+                                item = directItem,
+                                groupByUser = settings.groupByUserFolder,
+                                inputStream = body.byteStream(),
+                                totalBytes = total
+                            ) { read, len ->
+                                val pct = if (len > 0) ((read * 100) / len).toInt().coerceIn(0, 100) else 0
+                                updateTaskProgress(item.id, pct, read, len)
+                            }
+                            directItem to directSaved
+                        }
+
+                        stateMutex.withLock {
+                            taskMap[item.id] = DownloadTask(
+                                id = item.id,
+                                media = actualItem,
+                                status = DownloadStatus.COMPLETED,
+                                progress = 100,
+                                bytesDownloaded = saved.bytesWritten,
+                                totalBytes = saved.bytesWritten,
+                                savedUri = saved.uri.toString()
+                            )
+                            emitSnapshotLocked()
+                        }
+
+                        settingsStore.addHistory(
+                            HistoryEntry(
+                                id = item.id,
+                                fileName = actualItem.fileName,
+                                username = actualItem.username,
+                                kind = actualItem.kind,
+                                qualityLabel = actualItem.qualityLabel,
+                                savedUri = saved.uri.toString(),
+                                sourceUrl = actualItem.sourceUrl,
+                                thumbnailUrl = actualItem.thumbnailUrl,
+                                sizeBytes = saved.bytesWritten
+                            )
+                        )
+                        return
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    if (idx == urlsToTry.lastIndex) throw e
+                }
+            }
+            throw lastError ?: IOException("다운로드 실패")
+        } catch (e: CancellationException) {
+            stateMutex.withLock {
+                taskMap[item.id] = (taskMap[item.id] ?: DownloadTask(item.id, item))
+                    .copy(status = DownloadStatus.CANCELLED)
+                emitSnapshotLocked()
+            }
+            throw e
+        } catch (e: Exception) {
+            stateMutex.withLock {
+                taskMap[item.id] = (taskMap[item.id] ?: DownloadTask(item.id, item)).copy(
+                    status = DownloadStatus.FAILED,
+                    errorMessage = e.message ?: "다운로드 실패"
+                )
+                emitSnapshotLocked()
+            }
+        } finally {
+            activeDownloads.decrementAndGet()
+        }
+    }
+
+    private val lastProgressEmitAt = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun updateTaskProgress(taskId: String, progress: Int, read: Long, total: Long) {
+        val now = System.currentTimeMillis()
+        if (now - lastProgressEmitAt.get() < 350L) return
+        if (!stateMutex.tryLock()) return
+        try {
+            val existing = taskMap[taskId] ?: return
+            if (existing.status != DownloadStatus.DOWNLOADING) return
+            lastProgressEmitAt.set(now)
+            val updated = existing.copy(
+                progress = progress,
+                bytesDownloaded = read,
+                totalBytes = total
+            )
+            taskMap[taskId] = updated
+            _snapshot.update { snap ->
+                snap.copy(
+                    tasks = snap.tasks.map { if (it.id == taskId) updated else it }
+                )
+            }
+        } finally {
+            stateMutex.unlock()
+        }
+    }
+
+    private suspend fun updateScanStatus(text: String) {
+        stateMutex.withLock {
+            emitSnapshotLocked(
+                isRunningOverride = true,
+                isScanningOverride = true,
+                statusOverride = text
+            )
+        }
+    }
+
+    private suspend fun addSyntheticFailure(
+        link: ParsedLink,
+        reason: String,
+        needsLogin: Boolean = false
+    ) {
+        val fakeId = "err_${link.normalized.hashCode().toUInt()}"
+        val fakeMedia = MediaItem(
+            id = fakeId,
+            url = link.normalized,
+            kind = MediaKind.IMAGE,
+            fileName = shortLabel(link),
+            mimeType = "text/plain",
+            username = link.username ?: "x",
+            sourceUrl = link.original
+        )
+        failedLinks[fakeId] = link
+        stateMutex.withLock {
+            taskMap[fakeId] = DownloadTask(
+                id = fakeId,
+                media = fakeMedia,
+                status = DownloadStatus.FAILED,
+                errorMessage = reason,
+                needsLogin = needsLogin
+            )
+            emitSnapshotLocked()
+        }
+    }
+
+    private fun isAuthOrNotFoundError(e: Exception): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("404") ||
+            msg.contains("401") ||
+            msg.contains("403") ||
+            msg.contains("찾을 수 없습니다") ||
+            msg.contains("비공개") ||
+            msg.contains("접근이 제한")
+    }
+
+    private fun passesFilter(item: MediaItem, settings: UserSettings): Boolean {
+        return when (item.kind) {
+            MediaKind.IMAGE -> settings.includeImages
+            MediaKind.VIDEO -> settings.includeVideos
+            MediaKind.GIF -> settings.includeGifs
+        }
+    }
+
+    private fun emitSnapshotLocked(
+        isRunningOverride: Boolean? = null,
+        isScanningOverride: Boolean? = null,
+        statusOverride: String? = null,
+        detailOverride: String? = null
+    ) {
+        val allValues = taskMap.values
+        val total = allValues.size
+        var completed = 0
+        var skipped = 0
+        var failed = 0
+        var queued = 0
+        for (t in allValues) {
+            when (t.status) {
+                DownloadStatus.COMPLETED -> completed++
+                DownloadStatus.SKIPPED -> skipped++
+                DownloadStatus.FAILED -> failed++
+                DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> queued++
+                else -> Unit
+            }
+        }
+        val scanning = isScanningOverride ?: (activeResolvers.get() > 0)
+        val running = isRunningOverride ?: (scanning || activeDownloads.get() > 0 || queued > 0)
+        val defaultStatus = when {
+            scanning -> _snapshot.value.statusText.ifBlank { "링크 스캔 중..." }
+            running -> "다운로드 중 · 완료 $completed / $total"
+            total > 0 -> "완료 $completed · 건너뜀 $skipped · 실패 $failed"
+            else -> "대기 중"
+        }
+
+        // Keep only the latest 200 items in the RecyclerView list so profiles with 1,000+ media
+        // never cause OOM or diff lag, while counters above always stay exact.
+        val visible = allValues.toList().asReversed().take(MAX_VISIBLE_TASKS)
+
+        _snapshot.value = _snapshot.value.copy(
+            isRunning = running,
+            isScanning = scanning,
+            statusText = statusOverride ?: defaultStatus,
+            activeDetail = detailOverride ?: _snapshot.value.activeDetail,
+            totalFound = total,
+            completedCount = completed,
+            skippedCount = skipped,
+            failedCount = failed,
+            queuedCount = queued,
+            tasks = visible
+        )
+    }
+
+    private fun shortLabel(link: ParsedLink): String {
+        return when (link.type) {
+            LinkType.USER_MEDIA -> "@${link.username ?: "user"}"
+            LinkType.POST -> "게시물 ${link.statusId?.takeLast(6) ?: ""}"
+            else -> link.normalized.substringAfterLast('/').take(28).ifBlank { link.type.label }
+        }
+    }
+
+    companion object {
+        private const val MAX_VISIBLE_TASKS = 200
+
+        @Volatile
+        private var instance: DownloadEngine? = null
+
+        fun get(context: Context): DownloadEngine {
+            return instance ?: synchronized(this) {
+                instance ?: DownloadEngine(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}
