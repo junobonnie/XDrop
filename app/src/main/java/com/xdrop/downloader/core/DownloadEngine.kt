@@ -533,7 +533,9 @@ class DownloadEngine private constructor(private val appContext: Context) {
                         val isActuallyMp4 = resolvedMime.startsWith("video/") ||
                             candidateUrl.contains(".mp4", ignoreCase = true)
 
+                        var gifFallbackReason: String? = null
                         val (actualItem, saved) = if (shouldConvertGif && isActuallyMp4) {
+                            appContext.cacheDir.mkdirs()
                             val token = item.id.hashCode().toUInt().toString()
                             val tmpMp4 = File(appContext.cacheDir, "xdrop_gif_$token.mp4")
                             val tmpGif = File(appContext.cacheDir, "xdrop_gif_$token.gif")
@@ -567,10 +569,15 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                         val mapped = (40 + (pct * 55) / 100).coerceIn(40, 95)
                                         updateTaskProgress(item.id, mapped, tmpMp4.length(), tmpMp4.length())
                                     }
-                                    tmpGif.exists() && tmpGif.length() > 0L
+                                    val ok = tmpGif.exists() && tmpGif.length() > 0L
+                                    if (!ok && gifFallbackReason == null) {
+                                        gifFallbackReason = "빈 GIF 출력"
+                                    }
+                                    ok
                                 } catch (e: CancellationException) {
                                     throw e
-                                } catch (_: Exception) {
+                                } catch (e: Exception) {
+                                    gifFallbackReason = (e.message ?: e.javaClass.simpleName).take(160)
                                     false
                                 }
 
@@ -623,6 +630,12 @@ class DownloadEngine private constructor(private val appContext: Context) {
                             directItem to directSaved
                         }
 
+                        val finalQualityLabel = if (gifFallbackReason != null) {
+                            "MP4 · 변환실패($gifFallbackReason)"
+                        } else {
+                            actualItem.qualityLabel
+                        }
+
                         stateMutex.withLock {
                             taskMap[item.id] = DownloadTask(
                                 id = item.id,
@@ -631,7 +644,8 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                 progress = 100,
                                 bytesDownloaded = saved.bytesWritten,
                                 totalBytes = saved.bytesWritten,
-                                savedUri = saved.uri.toString()
+                                savedUri = saved.uri.toString(),
+                                errorMessage = gifFallbackReason?.let { "GIF 변환 실패: $it" }
                             )
                             emitSnapshotLocked()
                         }
@@ -642,7 +656,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                 fileName = actualItem.fileName,
                                 username = actualItem.username,
                                 kind = actualItem.kind,
-                                qualityLabel = actualItem.qualityLabel,
+                                qualityLabel = finalQualityLabel,
                                 savedUri = saved.uri.toString(),
                                 sourceUrl = actualItem.sourceUrl,
                                 thumbnailUrl = actualItem.thumbnailUrl,

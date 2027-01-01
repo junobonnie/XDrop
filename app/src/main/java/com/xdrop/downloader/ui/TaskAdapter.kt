@@ -56,13 +56,16 @@ class TaskAdapter(
                 if (!b.itemProgress.isIndeterminate) b.itemProgress.progress = task.progress
             }
 
-            if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
+            if (!task.errorMessage.isNullOrBlank() &&
+                (task.status == DownloadStatus.FAILED || task.status == DownloadStatus.COMPLETED)
+            ) {
                 b.tvError.visibility = View.VISIBLE
                 b.tvError.text = task.errorMessage
+                val isWarning = task.needsLogin || task.status == DownloadStatus.COMPLETED
                 b.tvError.setTextColor(
                     ContextCompat.getColor(
                         ctx,
-                        if (task.needsLogin) R.color.accent_amber else R.color.accent_red
+                        if (isWarning) R.color.accent_amber else R.color.accent_red
                     )
                 )
             } else {

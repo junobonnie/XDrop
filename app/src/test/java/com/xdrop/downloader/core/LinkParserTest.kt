@@ -432,4 +432,80 @@ class LinkParserTest {
             )
         )
     }
+
+    @Test
+    fun parsesMinimalAvcMp4AndConvertsToAnnexB() {
+        fun box(type: String, payload: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val sz = payload.size + 8
+            out.write(byteArrayOf((sz ushr 24).toByte(), (sz ushr 16).toByte(), (sz ushr 8).toByte(), sz.toByte()))
+            out.write(type.toByteArray(Charsets.ISO_8859_1))
+            out.write(payload)
+            return out.toByteArray()
+        }
+        fun u32(v: Int): ByteArray = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+        fun u16(v: Int): ByteArray = byteArrayOf((v ushr 8).toByte(), v.toByte())
+        fun concat(vararg parts: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (p in parts) out.write(p)
+            return out.toByteArray()
+        }
+
+        val sps = byteArrayOf(0x67, 0x4D, 0x40, 0x15)
+        val pps = byteArrayOf(0x68, 0xEB.toByte(), 0xE5.toByte(), 0x2C)
+        val avcc = box("avcC", concat(byteArrayOf(1, 0x4D, 0x40, 0x15, 0xFF.toByte(), 0xE1.toByte()), u16(sps.size), sps, byteArrayOf(1), u16(pps.size), pps))
+        val avc1Body = ByteArray(78)
+        avc1Body[24] = (600 ushr 8).toByte(); avc1Body[25] = (600 and 0xFF).toByte()
+        avc1Body[26] = (248 ushr 8).toByte(); avc1Body[27] = (248 and 0xFF).toByte()
+        val avc1 = box("avc1", concat(avc1Body, avcc))
+        val stsd = box("stsd", concat(u32(0), u32(1), avc1))
+        val stts = box("stts", concat(u32(0), u32(1), u32(1), u32(5)))
+        val ctts = box("ctts", concat(u32(0), u32(1), u32(1), u32(10)))
+        val stsc = box("stsc", concat(u32(0), u32(1), u32(1), u32(1), u32(1)))
+        val samplePayload = concat(u32(4), byteArrayOf(0x65, 1, 2, 3))
+        val stsz = box("stsz", concat(u32(0), u32(0), u32(1), u32(samplePayload.size)))
+        val ftyp = box("ftyp", "iso5\u0000\u0000\u0002\u0000iso6mp41".toByteArray(Charsets.ISO_8859_1))
+
+        val tkhdPayload = ByteArray(84)
+        tkhdPayload[76] = (600 ushr 8).toByte(); tkhdPayload[77] = (600 and 0xFF).toByte()
+        tkhdPayload[80] = (248 ushr 8).toByte(); tkhdPayload[81] = (248 and 0xFF).toByte()
+        val tkhd = box("tkhd", tkhdPayload)
+        val mdhd = box("mdhd", concat(u32(0), u32(0), u32(0), u32(100), u32(190)))
+        val hdlr = box("hdlr", concat(ByteArray(8), "vide".toByteArray(Charsets.ISO_8859_1), ByteArray(12)))
+
+        // First pass with dummy stco to compute mdat payload offset
+        fun buildMp4(mdatPayloadOffset: Int): ByteArray {
+            val stco = box("stco", concat(u32(0), u32(1), u32(mdatPayloadOffset)))
+            val stbl = box("stbl", concat(stsd, stts, ctts, stsc, stsz, stco))
+            val minf = box("minf", stbl)
+            val mdia = box("mdia", concat(mdhd, hdlr, minf))
+            val trak = box("trak", concat(tkhd, mdia))
+            val moov = box("moov", trak)
+            val mdat = box("mdat", samplePayload)
+            return concat(ftyp, moov, mdat)
+        }
+        val probe = buildMp4(0)
+        val mp4 = buildMp4(probe.size - samplePayload.size)
+
+        val parsed = SimpleMp4Demuxer.parseBytes(mp4)!!
+        assertEquals(600, parsed.width)
+        assertEquals(248, parsed.height)
+        assertEquals(1_900_000L, parsed.durationUs)
+        assertEquals(4, parsed.naluLengthSize)
+        assertEquals(1, parsed.samples.size)
+        assertEquals(100_000L, parsed.samples[0].ptsUs)
+
+        val annexB = SimpleMp4Demuxer.avccSampleToAnnexB(
+            mp4,
+            parsed.samples[0].offset.toInt(),
+            parsed.samples[0].size,
+            parsed.naluLengthSize
+        )
+        assertEquals(8, annexB.size)
+        assertEquals(0.toByte(), annexB[0])
+        assertEquals(0.toByte(), annexB[1])
+        assertEquals(0.toByte(), annexB[2])
+        assertEquals(1.toByte(), annexB[3])
+        assertEquals(0x65.toByte(), annexB[4])
+    }
 }
