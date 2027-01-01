@@ -57,7 +57,7 @@ class XLoginActivity : AppCompatActivity() {
         ) { value ->
             val len = value?.trim()?.toIntOrNull() ?: -1
             if (len == 0 && !completed && !isFinishing) {
-                b.tvLoginStatus.text = "로딩 지연 — 상단 '새로고침'을 눌러보세요"
+                b.tvLoginStatus.text = "로딩 지연 · 새로고침을 눌러주세요"
             }
         }
     }
@@ -99,7 +99,7 @@ class XLoginActivity : AppCompatActivity() {
         b.loginWebView.webViewClient = createWebViewClient(isPopup = false)
 
         if (XAuthManager.flushAndSync()) {
-            b.tvLoginStatus.text = "이미 연동됨 · 다른 계정으로 바꾸려면 로그인하세요"
+            b.tvLoginStatus.text = "연동됨"
         }
 
         loadUrlAt(0, clearCache = false)
@@ -154,7 +154,7 @@ class XLoginActivity : AppCompatActivity() {
                 child.webViewClient = createWebViewClient(isPopup = true)
                 popupWebView = child
                 b.loginWebViewContainer.addView(child)
-                b.tvLoginStatus.text = "외부 계정 인증 중… (닫으려면 뒤로가기)"
+                b.tvLoginStatus.text = "외부 인증 중"
 
                 transport.webView = child
                 resultMsg.sendToTarget()
@@ -202,10 +202,10 @@ class XLoginActivity : AppCompatActivity() {
                         if (res == "true" && !isFinishing) {
                             Toast.makeText(
                                 this@XLoginActivity,
-                                "Google 보안 정책상 인앱 로그인이 차단됩니다. X 이메일/아이디 로그인을 이용해 주세요.",
+                                "Google 로그인 차단됨 · X 계정으로 로그인하세요",
                                 Toast.LENGTH_LONG
                             ).show()
-                            b.tvLoginStatus.text = "Google 차단됨 · X 이메일/아이디 로그인 권장"
+                            b.tvLoginStatus.text = "X 이메일/아이디로 로그인"
                             if (isPopup) closePopupWebView()
                         }
                     }
@@ -226,7 +226,7 @@ class XLoginActivity : AppCompatActivity() {
                     val desc = error?.description?.toString().orEmpty()
                     if (isPopup) {
                         closePopupWebView()
-                        Toast.makeText(this@XLoginActivity, "외부 로그인 창 오류 ($code): $desc", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@XLoginActivity, "인증 오류 ($code)", Toast.LENGTH_SHORT).show()
                     } else {
                         showError("연결 오류 ($code): $desc")
                     }
@@ -241,7 +241,7 @@ class XLoginActivity : AppCompatActivity() {
                     if (isPopup) {
                         closePopupWebView()
                     } else {
-                        showError("WebView 렌더링 프로세스가 종료되었습니다.\n'다시 시도'를 눌러주세요.")
+                        showError("렌더링 오류")
                     }
                 }
                 return true
@@ -255,7 +255,7 @@ class XLoginActivity : AppCompatActivity() {
         b.loginWebViewContainer.removeView(child)
         child.stopLoading()
         child.destroy()
-        b.tvLoginStatus.text = "x.com 로그인 페이지"
+        b.tvLoginStatus.text = "x.com 로그인"
     }
 
     private fun loadUrlAt(index: Int, clearCache: Boolean) {
@@ -265,7 +265,7 @@ class XLoginActivity : AppCompatActivity() {
         b.loginWebView.visibility = View.VISIBLE
 
         val url = LOGIN_URLS[index]
-        b.tvLoginStatus.text = "불러오는 중: ${url.removePrefix("https://")}"
+        b.tvLoginStatus.text = url.removePrefix("https://")
         if (clearCache) {
             b.loginWebView.clearCache(true)
         }
@@ -281,7 +281,7 @@ class XLoginActivity : AppCompatActivity() {
     private fun showError(message: String) {
         b.tvLoginErrorDetail.text = message
         b.loginErrorView.visibility = View.VISIBLE
-        b.tvLoginStatus.text = "로그인 화면 오류 — 아래 버튼으로 재시도"
+        b.tvLoginStatus.text = "오류"
     }
 
     private fun checkAndCompleteLogin(): Boolean {
@@ -292,11 +292,7 @@ class XLoginActivity : AppCompatActivity() {
             handler.removeCallbacks(cookiePoller)
             handler.removeCallbacks(slowHintRunnable)
             closePopupWebView()
-            Toast.makeText(
-                this,
-                "X 계정 연동 완료! 이제 쿠키를 자동으로 처리합니다.",
-                Toast.LENGTH_SHORT
-            ).show()
+            Toast.makeText(this, "연동 완료", Toast.LENGTH_SHORT).show()
             setResult(RESULT_OK)
             finish()
             return true

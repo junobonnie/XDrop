@@ -383,4 +383,53 @@ class LinkParserTest {
         assertTrue(!resolver.isAuthoredByUser(repostFlag, "samplecreator"))
         assertTrue(!resolver.isAuthoredByUser(repostType, "samplecreator"))
     }
+
+    @Test
+    fun computesCustomFolderPaths() {
+        // Folder mode normalizes relative paths and adapts Pictures/Movies to avoid Scoped Storage errors
+        assertEquals(
+            "Pictures/좋아하는 짤",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = false,
+                isImage = true,
+                username = "NASA",
+                groupByUser = true,
+                saveTargetMode = com.xdrop.downloader.data.SaveTargetMode.FOLDER,
+                customFolderPath = "Pictures/좋아하는 짤"
+            )
+        )
+        assertEquals(
+            "Download/MyX",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = false,
+                isImage = true,
+                username = "direct",
+                groupByUser = false,
+                saveTargetMode = com.xdrop.downloader.data.SaveTargetMode.FOLDER,
+                customFolderPath = "MyX"
+            )
+        )
+        assertEquals(
+            "Movies/MySet/NASA",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = true,
+                isImage = false,
+                username = "NASA",
+                groupByUser = true,
+                saveTargetMode = com.xdrop.downloader.data.SaveTargetMode.FOLDER,
+                customFolderPath = "Pictures/MySet"
+            )
+        )
+        assertEquals(
+            "DCIM/XDrop",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = false,
+                isImage = false,
+                username = "direct",
+                groupByUser = false,
+                saveTargetMode = com.xdrop.downloader.data.SaveTargetMode.FOLDER,
+                customFolderPath = "DCIM/XDrop"
+            )
+        )
+    }
 }

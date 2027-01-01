@@ -24,6 +24,11 @@ enum class MediaKind(val label: String) {
     GIF("GIF")
 }
 
+enum class SaveTargetMode(val label: String) {
+    DEFAULT("기본"),
+    FOLDER("폴더")
+}
+
 data class MediaItem(
     val id: String,
     val url: String,
@@ -50,21 +55,21 @@ data class MediaItem(
             }
             width > 0 && height > 0 && kind == MediaKind.GIF && mimeType == "image/gif" -> "${width}×${height} · .gif"
             width > 0 && height > 0 -> "${width}×${height}"
-            kind == MediaKind.IMAGE -> "원본 (orig)"
-            kind == MediaKind.GIF && mimeType == "image/gif" -> "GIF (.gif)"
+            kind == MediaKind.IMAGE -> "원본"
+            kind == MediaKind.GIF && mimeType == "image/gif" -> "GIF"
             kind == MediaKind.GIF -> "GIF · MP4"
-            else -> "최고화질"
+            else -> "원본"
         }
 }
 
 enum class DownloadStatus(val label: String) {
-    QUEUED("대기 중"),
+    QUEUED("대기"),
     RESOLVING("분석 중"),
-    DOWNLOADING("다운로드 중"),
+    DOWNLOADING("받는 중"),
     COMPLETED("완료"),
-    SKIPPED("중복 건너뜀"),
+    SKIPPED("중복"),
     FAILED("실패"),
-    CANCELLED("취소됨")
+    CANCELLED("취소")
 }
 
 data class DownloadTask(
@@ -103,8 +108,11 @@ data class UserSettings(
     val maxConcurrency: Int = 3,
     /** 0 means unlimited (ALL media posts) */
     val maxUserPosts: Int = 0,
-    val autoPipOnDownload: Boolean = true,
-    val convertGifToGif: Boolean = true
+    val autoFloatOnHome: Boolean = true,
+    val convertGifToGif: Boolean = true,
+    val saveTargetMode: SaveTargetMode = SaveTargetMode.DEFAULT,
+    val customFolderUri: String = "",
+    val customFolderPath: String = "Download/XDrop"
 )
 
 data class EngineSnapshot(

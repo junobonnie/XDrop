@@ -15,6 +15,9 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
     <application
         android:name=".XDropApp"
@@ -32,7 +35,6 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="true"
             android:launchMode="singleTop"
-            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
 
             <intent-filter>
@@ -62,25 +64,6 @@
         </activity>
 
         <activity
-            android:name=".ui.ClipboardPasteActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleInstance"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <activity
-            android:name=".ui.QuickLinkInputActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleInstance"
-            android:noHistory="true"
-            android:taskAffinity="com.xdrop.downloader.quickinput"
-            android:theme="@style/Theme.XDrop.QuickInput"
-            android:windowSoftInputMode="stateVisible|adjustResize" />
-
-        <activity
             android:name=".ui.XLoginActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
@@ -96,7 +79,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating interactive PiP downloader overlay allowing users to paste and download X media links over other apps" />
+                android:value="Floating downloader overlay allowing users to paste and download X media links over other apps" />
         </service>
 
         <service

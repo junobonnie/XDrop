@@ -19,6 +19,23 @@ class SettingsStore(context: Context) {
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
 
     private fun loadSettings(): UserSettings {
+        val rawMode = prefs.getString(KEY_SAVE_MODE, SaveTargetMode.DEFAULT.name)
+        val migratedFromAlbum = rawMode == "ALBUM"
+        val mode = if (migratedFromAlbum) {
+            SaveTargetMode.FOLDER
+        } else {
+            runCatching { SaveTargetMode.valueOf(rawMode ?: SaveTargetMode.DEFAULT.name) }
+                .getOrDefault(SaveTargetMode.DEFAULT)
+        }
+        val storedPath = prefs.getString(KEY_CUSTOM_FOLDER_PATH, "Download/XDrop")
+            .orEmpty()
+            .ifBlank { "Download/XDrop" }
+        val resolvedPath = if (migratedFromAlbum) {
+            val oldAlbum = prefs.getString("custom_album_name", "XDrop").orEmpty().ifBlank { "XDrop" }
+            "Pictures/$oldAlbum"
+        } else {
+            storedPath
+        }
         return UserSettings(
             includeImages = prefs.getBoolean(KEY_IMAGES, true),
             includeVideos = prefs.getBoolean(KEY_VIDEOS, true),
@@ -28,8 +45,11 @@ class SettingsStore(context: Context) {
             includeQuotedMedia = prefs.getBoolean(KEY_INCLUDE_QUOTE, false),
             maxConcurrency = prefs.getInt(KEY_CONCURRENCY, 3).coerceIn(1, 4),
             maxUserPosts = prefs.getInt(KEY_MAX_USER_POSTS, 0).coerceAtLeast(0),
-            autoPipOnDownload = prefs.getBoolean(KEY_AUTO_PIP, true),
-            convertGifToGif = prefs.getBoolean(KEY_CONVERT_GIF, true)
+            autoFloatOnHome = prefs.getBoolean(KEY_AUTO_FLOAT, true),
+            convertGifToGif = prefs.getBoolean(KEY_CONVERT_GIF, true),
+            saveTargetMode = mode,
+            customFolderUri = if (migratedFromAlbum) "" else prefs.getString(KEY_CUSTOM_FOLDER_URI, "").orEmpty(),
+            customFolderPath = resolvedPath
         )
     }
 
@@ -44,8 +64,11 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_INCLUDE_QUOTE, next.includeQuotedMedia)
             .putInt(KEY_CONCURRENCY, next.maxConcurrency.coerceIn(1, 4))
             .putInt(KEY_MAX_USER_POSTS, next.maxUserPosts.coerceAtLeast(0))
-            .putBoolean(KEY_AUTO_PIP, next.autoPipOnDownload)
+            .putBoolean(KEY_AUTO_FLOAT, next.autoFloatOnHome)
             .putBoolean(KEY_CONVERT_GIF, next.convertGifToGif)
+            .putString(KEY_SAVE_MODE, next.saveTargetMode.name)
+            .putString(KEY_CUSTOM_FOLDER_URI, next.customFolderUri)
+            .putString(KEY_CUSTOM_FOLDER_PATH, next.customFolderPath)
             .apply()
         _settings.value = next
     }
@@ -83,7 +106,8 @@ class SettingsStore(context: Context) {
                             kind = runCatching {
                                 MediaKind.valueOf(obj.optString("kind", "IMAGE"))
                             }.getOrDefault(MediaKind.IMAGE),
-                            qualityLabel = obj.optString("qualityLabel", "최고화질"),
+                            qualityLabel = obj.optString("qualityLabel", "원본")
+                                .let { if (it == "최고화질") "원본" else it },
                             savedUri = obj.getString("savedUri"),
                             sourceUrl = obj.optString("sourceUrl", ""),
                             thumbnailUrl = obj.optString("thumbnailUrl").ifBlank { null },
@@ -126,8 +150,11 @@ class SettingsStore(context: Context) {
         private const val KEY_INCLUDE_QUOTE = "include_quoted_media"
         private const val KEY_CONCURRENCY = "max_concurrency"
         private const val KEY_MAX_USER_POSTS = "max_user_posts"
-        private const val KEY_AUTO_PIP = "auto_pip_on_download"
+        private const val KEY_AUTO_FLOAT = "auto_float_on_home"
         private const val KEY_CONVERT_GIF = "convert_gif_to_gif"
+        private const val KEY_SAVE_MODE = "save_target_mode"
+        private const val KEY_CUSTOM_FOLDER_URI = "custom_folder_uri"
+        private const val KEY_CUSTOM_FOLDER_PATH = "custom_folder_path"
         private const val KEY_HISTORY = "history_json"
         private const val MAX_HISTORY = 300
     }

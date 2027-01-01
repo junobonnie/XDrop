@@ -34,7 +34,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="페이지 불러오는 중…"
+                android:text="불러오는 중"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -101,7 +101,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-bold"
-                android:text="로그인 화면을 표시하지 못했습니다"
+                android:text="페이지 로드 실패"
                 android:textColor="@color/text_primary"
                 android:textSize="15.5sp" />
 
@@ -111,8 +111,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:gravity="center"
-                android:lineSpacingExtra="3dp"
-                android:text="네트워크 또는 WebView 오류로 빈 화면이 표시되었습니다."
+                android:text="네트워크 상태를 확인하세요"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -133,7 +132,7 @@
                     android:focusable="true"
                     android:fontFamily="sans-serif-bold"
                     android:gravity="center"
-                    android:text="x.com 홈으로 열기"
+                    android:text="다른 주소"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp" />
 

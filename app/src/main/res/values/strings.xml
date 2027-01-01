@@ -1,18 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">XDrop</string>
-    <string name="app_subtitle">X 최고화질 미디어 다운로더</string>
-    <string name="pip_tile_label">XDrop PiP</string>
-    <string name="input_hint">게시물, 유저 프로필(@user), 이미지·동영상·GIF 링크를 한 번에 여러 개 붙여넣으세요…</string>
+    <string name="pip_tile_label">XDrop 창</string>
+    <string name="input_hint">링크 또는 @user</string>
     <string name="btn_paste">붙여넣기</string>
     <string name="btn_clear">지우기</string>
-    <string name="btn_download">최고화질 다운로드</string>
-    <string name="btn_pip">PiP</string>
+    <string name="btn_download">다운로드</string>
+    <string name="btn_floating">플로팅</string>
     <string name="btn_stop">중지</string>
-    <string name="tab_queue">다운로드 대기열</string>
-    <string name="tab_history">완료 기록</string>
-    <string name="empty_queue_title">아직 대기 중인 항목이 없습니다</string>
-    <string name="empty_queue_desc">위 입력창에 X 링크를 붙여넣거나\nX 앱에서 공유 → XDrop을 선택하세요.</string>
-    <string name="empty_history_title">저장된 미디어가 없습니다</string>
-    <string name="empty_history_desc">다운로드가 완료되면 이곳에 표시됩니다.\n항목을 탭하면 갤러리에서 바로 열립니다.</string>
+    <string name="tab_queue">대기열</string>
+    <string name="tab_history">기록</string>
+    <string name="empty_queue_title">대기 항목 없음</string>
+    <string name="empty_queue_desc">링크를 붙여넣거나 X에서 공유하세요</string>
+    <string name="empty_history_title">기록 없음</string>
+    <string name="empty_history_desc">완료된 항목이 여기에 표시됩니다</string>
 </resources>

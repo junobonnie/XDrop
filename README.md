@@ -1,18 +1,16 @@
 # XDrop
 
-Android app for downloading X (Twitter) media at highest available quality.
+Android app for downloading X (Twitter) media at full original quality.
 
 ## Features
 
-- **Highest quality downloads**: Images (`name=orig`), videos (highest bitrate MP4), and GIFs.
-- **Multiple link types**: Single post links, user profile links (`/media` with `/statuses` fallback), direct `pbs.twimg.com` / `video.twimg.com` URLs, and `t.co` short links.
-- **Batch & concatenated links**: Paste multiple links at once, including URLs pasted together without spaces or newlines.
-- **PiP & Floating input**: Native Android PiP with `RemoteAction` controls (`QuickLinkInputActivity` and `ClipboardPasteActivity`) plus an optional resizable, edge-stashable floating overlay (`FloatingPipService`) and Quick Settings tile (`PipTileService`).
+- **Media quality**: Images (`name=orig`), videos (highest bitrate MP4), and GIFs.
+- **Supported links**: Single post links, user profile links (`/media` with `/statuses` fallback), direct `pbs.twimg.com` / `video.twimg.com` URLs, and `t.co` short links.
+- **Batch & concatenated links**: Paste multiple links at once, including URLs pasted back-to-back without spaces or newlines.
+- **Floating overlay window**: Resizable, edge-stashable floating window (`FloatingPipService`) with instant clipboard paste-and-download, automatic open on Home press, and Quick Settings tile (`PipTileService`).
+- **Configurable save location**: Choose default routing (`Pictures/XDrop` & `Movies/XDrop` for user links, `Download/` for others) or custom folder path via Gallery 2-column thumbnail picker, SAF folder picker, or direct path input.
 - **On-device GIF conversion**: Optional pure-Kotlin `.mp4` → `.gif` (GIF89a) converter with toggle in settings and graceful `.mp4` fallback.
 - **X session integration**: Built-in WebView login (`XLoginActivity`) syncing cookies automatically for age-restricted or protected media.
-- **Storage routing**:
-  - User profile links → `Pictures/XDrop` (images/converted `.gif`) & `Movies/XDrop` (videos/MP4-GIFs), optional `@username` subfolder.
-  - Other links (posts, direct media, short links) → `Download/`.
 
 ## Requirements & Build
 

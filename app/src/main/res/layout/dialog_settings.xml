@@ -25,23 +25,15 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-black"
-            android:text="다운로드 설정"
+            android:text="설정"
             android:textColor="@color/text_primary"
             android:textSize="19sp" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="최고화질(사진 name=orig · 영상 최고 비트레이트 MP4)로 자동 저장됩니다."
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
-
-        <!-- X Account Auto Cookie Sync Card -->
+        <!-- X Account Card -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/bg_input"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -58,18 +50,18 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:fontFamily="sans-serif-bold"
-                    android:text="X 계정 연동 (19금·비공개 자동 처리)"
+                    android:text="X 계정"
                     android:textColor="@color/text_primary"
-                    android:textSize="12.5sp" />
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/tvXLoginStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="미연동 · 1회 로그인 시 쿠키 자동 관리"
+                    android:text="미연동"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="11.5sp" />
             </LinearLayout>
 
             <TextView
@@ -88,13 +80,124 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="16dp"
+            android:background="@color/border_subtle" />
+
+        <!-- Save Location Mode (Default / Folder Path / Album) -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="저장 위치"
+            android:textColor="@color/text_primary"
+            android:textSize="13.5sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/cgSaveMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSaveDefault"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="기본" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipSaveFolder"
+                style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="폴더" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_input"
+            android:orientation="vertical"
+            android:paddingHorizontal="13dp"
+            android:paddingVertical="10dp">
+
+            <TextView
+                android:id="@+id/tvSavePathValue"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="middle"
+                android:maxLines="2"
+                android:text="유저: Pictures·Movies/XDrop / 그 외: Download"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/saveFolderActions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="9dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/btnPickGallery"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_blue"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-bold"
+                    android:gravity="center"
+                    android:text="갤러리"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnPickFolder"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:text="폴더 선택"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btnEditFolderPath"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:text="경로 입력"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
         <!-- Toggles -->
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/swGroupFolder"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:text="유저별 폴더 자동 정리 (@username)"
+            android:layout_marginTop="14dp"
+            android:text="유저별 폴더 정리"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
@@ -102,8 +205,8 @@
             android:id="@+id/swSkipDup"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="이미 저장된 파일 중복 건너뛰기"
+            android:layout_marginTop="2dp"
+            android:text="중복 건너뛰기"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
@@ -111,17 +214,17 @@
             android:id="@+id/swIncludeQuote"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="인용 게시물의 미디어도 함께 저장"
+            android:layout_marginTop="2dp"
+            android:text="인용 미디어 포함"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/swAutoPip"
+            android:id="@+id/swAutoFloat"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="다운로드 중 홈 이동 시 자동 PiP"
+            android:layout_marginTop="2dp"
+            android:text="홈 이동 시 플로팅 창 열기"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
@@ -129,8 +232,8 @@
             android:id="@+id/swConvertGif"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="GIF를 .gif 형식으로 변환 저장"
+            android:layout_marginTop="2dp"
+            android:text="GIF를 .gif로 변환"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
 
@@ -145,7 +248,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
-            android:text="동시 다운로드 개수"
+            android:text="동시 다운로드"
             android:textColor="@color/text_primary"
             android:textSize="13.5sp" />
 
@@ -162,37 +265,37 @@
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="1개" />
+                android:text="1" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipConc2"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="2개" />
+                android:text="2" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipConc3"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="3개 (권장)" />
+                android:text="3" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipConc4"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="4개" />
+                android:text="4" />
         </com.google.android.material.chip.ChipGroup>
 
         <!-- Max User Posts -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:fontFamily="sans-serif-medium"
-            android:text="유저 링크 최대 스캔 게시물 수"
+            android:text="유저 최대 게시물"
             android:textColor="@color/text_primary"
             android:textSize="13.5sp" />
 
@@ -216,28 +319,28 @@
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="50개" />
+                android:text="50" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipMax100"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="100개" />
+                android:text="100" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipMax250"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="250개" />
+                android:text="250" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipMax500"
                 style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="500개" />
+                android:text="500" />
         </com.google.android.material.chip.ChipGroup>
 
         <View
@@ -246,18 +349,9 @@
             android:layout_marginVertical="16dp"
             android:background="@color/border_subtle" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="저장 위치: 유저 링크 → Pictures/XDrop · Movies/XDrop / 그 외 링크 → Download\n알림창 빠른 설정 타일에서 'XDrop PiP'를 추가하면 어디서든 PiP를 열 수 있습니다."
-            android:lineSpacingExtra="3dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="11.5sp" />
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
             android:orientation="horizontal">
 
             <TextView
@@ -270,7 +364,7 @@
                 android:focusable="true"
                 android:fontFamily="sans-serif-medium"
                 android:gravity="center"
-                android:text="PiP 권한 설정"
+                android:text="플로팅 권한"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
 
@@ -285,7 +379,7 @@
                 android:focusable="true"
                 android:fontFamily="sans-serif-medium"
                 android:gravity="center"
-                android:text="기록 비우기"
+                android:text="기록 삭제"
                 android:textColor="@color/accent_red"
                 android:textSize="13sp" />
         </LinearLayout>

@@ -148,11 +148,11 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 }
                 activeResolvers.set(0)
                 activeDownloads.set(0)
-                emitSnapshotLocked(
-                    isRunningOverride = false,
-                    isScanningOverride = false,
-                    statusOverride = "다운로드가 중지되었습니다."
-                )
+                    emitSnapshotLocked(
+                        isRunningOverride = false,
+                        isScanningOverride = false,
+                        statusOverride = "중지됨"
+                    )
             }
         }
     }
@@ -223,13 +223,13 @@ class DownloadEngine private constructor(private val appContext: Context) {
                     val s = _snapshot.value
                     val msg = buildString {
                         append("완료 ${s.completedCount}")
-                        if (s.skippedCount > 0) append(" · 중복 건너뜀 ${s.skippedCount}")
+                        if (s.skippedCount > 0) append(" · 중복 ${s.skippedCount}")
                         if (s.failedCount > 0) append(" · 실패 ${s.failedCount}")
                     }
                     emitSnapshotLocked(
                         isRunningOverride = false,
                         isScanningOverride = false,
-                        statusOverride = if (taskMap.isNotEmpty()) msg else "대기 중"
+                        statusOverride = if (taskMap.isNotEmpty()) msg else "대기"
                     )
                     _snapshot.value
                 }
@@ -242,7 +242,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
     private suspend fun processLink(link: ParsedLink, downloadSemaphore: Semaphore) {
         activeResolvers.incrementAndGet()
-        updateScanStatus("링크 분석 중: ${shortLabel(link)}")
+        updateScanStatus("분석 중: ${shortLabel(link)}")
         try {
             val resolvedLink = if (link.type == LinkType.SHORT_LINK) {
                 val finalUrl = resolver.resolveShortLink(link.normalized)
@@ -254,7 +254,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
             val settings = settingsStore.settings.value
             when (resolvedLink.type) {
                 LinkType.POST -> {
-                    val id = resolvedLink.statusId ?: throw IOException("게시물 ID를 확인할 수 없습니다.")
+                    val id = resolvedLink.statusId ?: throw IOException("게시물 ID 오류")
                     val rawItems = try {
                         resolver.resolvePost(
                             statusId = id,
@@ -266,7 +266,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                     } catch (e: Exception) {
                         if (isAuthOrNotFoundError(e)) {
                             if (XAuthManager.hasRequiredCookies()) {
-                                updateScanStatus("로그인 세션으로 게시물 조회 중: ${shortLabel(resolvedLink)}")
+                                updateScanStatus("세션 조회: ${shortLabel(resolvedLink)}")
                                 webViewFetcher.fetchPostMedia(
                                     statusId = id,
                                     authorHint = resolvedLink.username,
@@ -275,7 +275,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                             } else {
                                 addSyntheticFailure(
                                     link = resolvedLink,
-                                    reason = "19금·비공개 게시물일 수 있습니다 — 탭하여 X 자동 연동",
+                                    reason = "로그인 필요 · 탭하여 연동",
                                     needsLogin = true
                                 )
                                 return
@@ -288,7 +288,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                     val items = rawItems.filter { passesFilter(it, settings) }
                     if (items.isEmpty()) {
                         if (rawItems.isEmpty() && XAuthManager.hasRequiredCookies()) {
-                            updateScanStatus("로그인 세션으로 다시 확인 중: ${shortLabel(resolvedLink)}")
+                            updateScanStatus("세션 재조회: ${shortLabel(resolvedLink)}")
                             val authItems = webViewFetcher.fetchPostMedia(
                                 statusId = id,
                                 authorHint = resolvedLink.username,
@@ -297,16 +297,16 @@ class DownloadEngine private constructor(private val appContext: Context) {
                             if (authItems.isNotEmpty()) {
                                 enqueueResolvedMedia(authItems, downloadSemaphore)
                             } else {
-                                addSyntheticFailure(resolvedLink, "게시물 미디어를 찾지 못했습니다 (삭제되었거나 권한 제한).")
+                                addSyntheticFailure(resolvedLink, "미디어 없음")
                             }
                         } else if (rawItems.isEmpty() && !XAuthManager.hasRequiredCookies()) {
                             addSyntheticFailure(
                                 link = resolvedLink,
-                                reason = "19금·비공개 게시물일 수 있습니다 — 탭하여 X 자동 연동",
+                                reason = "로그인 필요 · 탭하여 연동",
                                 needsLogin = true
                             )
                         } else {
-                            addSyntheticFailure(resolvedLink, "미디어가 없는 게시물이거나 필터로 제외되었습니다.")
+                            addSyntheticFailure(resolvedLink, "미디어 없음 또는 필터 제외")
                         }
                     } else {
                         enqueueResolvedMedia(items, downloadSemaphore)
@@ -314,7 +314,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 }
 
                 LinkType.USER_MEDIA -> {
-                    val username = resolvedLink.username ?: throw IOException("유저명을 확인할 수 없습니다.")
+                    val username = resolvedLink.username ?: throw IOException("계정명 오류")
                     var foundAny = false
                     var fxError: Exception? = null
                     try {
@@ -332,9 +332,9 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                     enqueueResolvedMedia(filtered, downloadSemaphore)
                                 }
                                 val detail = if (estimated != null && estimated > 0) {
-                                    "@$username · 게시물 $postsScanned / 약 $estimated 스캔"
+                                    "@$username · $postsScanned / $estimated"
                                 } else {
-                                    "@$username · 게시물 $postsScanned 스캔"
+                                    "@$username · $postsScanned"
                                 }
                                 stateMutex.withLock {
                                     emitSnapshotLocked(detailOverride = detail)
@@ -349,7 +349,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
                     if (!foundAny) {
                         if (XAuthManager.hasRequiredCookies()) {
-                            updateScanStatus("@$username 로그인 세션으로 스캔 중…")
+                            updateScanStatus("@$username 세션 스캔 중")
                             webViewFetcher.fetchUserMediaStream(
                                 screenName = username,
                                 maxPosts = settings.maxUserPosts,
@@ -364,20 +364,20 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                         enqueueResolvedMedia(filtered, downloadSemaphore)
                                     }
                                     stateMutex.withLock {
-                                        emitSnapshotLocked(detailOverride = "@$username · 게시물 $postsScanned 스캔")
+                                        emitSnapshotLocked(detailOverride = "@$username · $postsScanned")
                                     }
                                 }
                             )
                             if (!foundAny) {
                                 addSyntheticFailure(
                                     resolvedLink,
-                                    fxError?.message ?: "@$username 계정의 미디어를 찾지 못했습니다."
+                                    fxError?.message ?: "@$username 미디어 없음"
                                 )
                             }
                         } else if (fxError == null || isAuthOrNotFoundError(fxError)) {
                             addSyntheticFailure(
                                 link = resolvedLink,
-                                reason = "19금·비공개 계정일 수 있습니다 — 탭하여 X 자동 연동",
+                                reason = "로그인 필요 · 탭하여 연동",
                                 needsLogin = true
                             )
                         } else {
@@ -397,13 +397,13 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 }
 
                 else -> {
-                    addSyntheticFailure(resolvedLink, "지원하지 않는 링크 형식입니다.")
+                    addSyntheticFailure(resolvedLink, "지원하지 않는 링크")
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            addSyntheticFailure(link, e.message ?: "링크 처리 중 오류가 발생했습니다.")
+            addSyntheticFailure(link, e.message ?: "처리 실패")
         } finally {
             val remaining = activeResolvers.decrementAndGet()
             if (remaining <= 0) {
@@ -469,7 +469,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
         }
 
         if (settings.skipDuplicates) {
-            val existing = saver.findExistingUri(targetItem, settings.groupByUserFolder)
+            val existing = saver.findExistingUri(targetItem, settings)
             if (existing != null) {
                 stateMutex.withLock {
                     taskMap[item.id] = DownloadTask(
@@ -522,7 +522,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                         if (!resp.isSuccessful) {
                             throw IOException("다운로드 실패 (HTTP ${resp.code})")
                         }
-                        val body = resp.body ?: throw IOException("빈 파일 응답입니다.")
+                        val body = resp.body ?: throw IOException("빈 응답")
                         val total = body.contentLength()
                         val resolvedMime = resp.header("Content-Type")
                             ?.substringBefore(';')
@@ -562,7 +562,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                 val converted = try {
                                     Mp4ToGifConverter.convertToFile(tmpMp4, tmpGif) { pct ->
                                         if (currentJob?.isActive == false) {
-                                            throw CancellationException("다운로드가 취소되었습니다.")
+                                            throw CancellationException("취소")
                                         }
                                         val mapped = (40 + (pct * 55) / 100).coerceIn(40, 95)
                                         updateTaskProgress(item.id, mapped, tmpMp4.length(), tmpMp4.length())
@@ -578,7 +578,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                     val gifSaved = tmpGif.inputStream().use { gifIn ->
                                         saver.saveStream(
                                             item = targetItem,
-                                            groupByUser = settings.groupByUserFolder,
+                                            settings = settings,
                                             inputStream = gifIn,
                                             totalBytes = tmpGif.length()
                                         ) { read, len ->
@@ -595,7 +595,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                     val mp4Saved = tmpMp4.inputStream().use { mp4In ->
                                         saver.saveStream(
                                             item = fallbackMp4Item,
-                                            groupByUser = settings.groupByUserFolder,
+                                            settings = settings,
                                             inputStream = mp4In,
                                             totalBytes = tmpMp4.length()
                                         ) { read, len ->
@@ -613,7 +613,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                             val directItem = item.copy(mimeType = resolvedMime)
                             val directSaved = saver.saveStream(
                                 item = directItem,
-                                groupByUser = settings.groupByUserFolder,
+                                settings = settings,
                                 inputStream = body.byteStream(),
                                 totalBytes = total
                             ) { read, len ->

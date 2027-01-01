@@ -24,39 +24,26 @@
             android:paddingBottom="14dp">
 
             <ImageView
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:contentDescription="@string/app_name"
                 android:src="@mipmap/ic_launcher_round" />
 
-            <LinearLayout
+            <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="11dp"
+                android:layout_marginStart="10dp"
                 android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-black"
-                    android:letterSpacing="-0.02"
-                    android:text="@string/app_name"
-                    android:textColor="@color/text_primary"
-                    android:textSize="20sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/app_subtitle"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp" />
-            </LinearLayout>
+                android:fontFamily="sans-serif-black"
+                android:letterSpacing="-0.02"
+                android:text="@string/app_name"
+                android:textColor="@color/text_primary"
+                android:textSize="20sp" />
 
             <LinearLayout
-                android:id="@+id/btnOpenPip"
+                android:id="@+id/btnFloatInput"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
+                android:layout_height="36dp"
                 android:background="@drawable/bg_btn_secondary"
                 android:clickable="true"
                 android:focusable="true"
@@ -65,116 +52,36 @@
                 android:paddingHorizontal="11dp">
 
                 <ImageView
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
-                    android:contentDescription="@string/btn_pip"
-                    android:src="@drawable/ic_pip_tile"
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:contentDescription="@string/btn_floating"
+                    android:src="@drawable/ic_float_input"
                     app:tint="@color/accent_blue" />
 
                 <TextView
-                    android:id="@+id/tvPipBtnLabel"
+                    android:id="@+id/tvFloatBtnLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="5dp"
                     android:fontFamily="sans-serif-bold"
-                    android:text="@string/btn_pip"
+                    android:text="@string/btn_floating"
                     android:textColor="@color/text_primary"
                     android:textSize="12.5sp" />
             </LinearLayout>
 
             <ImageButton
-                android:id="@+id/btnFloatInput"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/bg_btn_secondary"
-                android:contentDescription="플로팅 입력창"
-                android:padding="10dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_float_input" />
-
-            <ImageButton
                 android:id="@+id/btnSettings"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:layout_marginStart="7dp"
                 android:background="@drawable/bg_btn_secondary"
                 android:contentDescription="설정"
-                android:padding="9dp"
+                android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_settings" />
         </LinearLayout>
 
-        <!-- Native OS PiP Card (KSP-style sleek dark layout: resizable & edge-stashable) -->
-        <LinearLayout
-            android:id="@+id/nativePipContainer"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#0B0F1A"
-            android:gravity="center_vertical"
-            android:orientation="vertical"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="12dp"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="@string/app_name"
-                    android:src="@drawable/ic_pip_tile"
-                    app:tint="#E2E8F0" />
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:fontFamily="sans-serif-black"
-                    android:letterSpacing="0.01"
-                    android:text="XDrop"
-                    android:textColor="#F4F6F9"
-                    android:textSize="15sp" />
-
-                <TextView
-                    android:id="@+id/tvNativePipPercent"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-bold"
-                    android:text="대기"
-                    android:textColor="#9BC4FF"
-                    android:textSize="15sp" />
-            </LinearLayout>
-
-            <ProgressBar
-                android:id="@+id/nativePipProgress"
-                style="@android:style/Widget.ProgressBar.Horizontal"
-                android:layout_width="match_parent"
-                android:layout_height="6dp"
-                android:layout_marginTop="10dp"
-                android:indeterminateTint="#4FA8FF"
-                android:max="100"
-                android:progress="0"
-                android:progressDrawable="@drawable/progress_pip_slim" />
-
-            <TextView
-                android:id="@+id/tvNativePipStatus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="9dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="PiP 탭 → 링크 입력 / 클립보드 받기"
-                android:textColor="#AEB6C6"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <!-- Main Normal Content -->
+        <!-- Main Content -->
         <LinearLayout
             android:id="@+id/normalContent"
             android:layout_width="match_parent"
@@ -193,7 +100,7 @@
                 <com.xdrop.downloader.ui.PasteFriendlyEditText
                     android:id="@+id/etLinks"
                     android:layout_width="match_parent"
-                    android:layout_height="112dp"
+                    android:layout_height="108dp"
                     android:background="@drawable/bg_input"
                     android:gravity="top|start"
                     android:hint="@string/input_hint"
@@ -207,17 +114,17 @@
                     android:textColorHint="@color/text_tertiary"
                     android:textSize="13.5sp" />
 
-                <!-- Detected link summary row -->
+                <!-- Detected link summary row (shown only when links detected) -->
                 <TextView
                     android:id="@+id/tvDetectedSummary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="9dp"
+                    android:layout_marginTop="8dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="게시물 · 유저(@handle) · 이미지 · 동영상 · GIF · t.co 지원"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11.5sp" />
+                    android:textColor="@color/accent_blue"
+                    android:textSize="11.5sp"
+                    android:visibility="gone" />
 
                 <!-- Input Action Row -->
                 <LinearLayout
@@ -292,7 +199,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="34dp"
                         android:checked="true"
-                        android:text="사진 원본"
+                        android:text="사진"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp"
                         app:checkedIconTint="@color/accent_blue"
@@ -307,7 +214,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="34dp"
                         android:checked="true"
-                        android:text="동영상 최고"
+                        android:text="동영상"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp"
                         app:checkedIconTint="@color/accent_blue"
@@ -378,7 +285,7 @@
                             android:ellipsize="end"
                             android:fontFamily="sans-serif-medium"
                             android:maxLines="1"
-                            android:text="스캔 중..."
+                            android:text="분석 중"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp" />
 
@@ -389,7 +296,7 @@
                             android:layout_marginTop="2dp"
                             android:ellipsize="end"
                             android:maxLines="1"
-                            android:text="완료 0 · 건너뜀 0 · 실패 0"
+                            android:text="완료 0 · 중복 0 · 실패 0"
                             android:textColor="@color/text_secondary"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -524,9 +431,8 @@
                         android:id="@+id/tvEmptyDesc"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_marginTop="5dp"
                         android:gravity="center"
-                        android:lineSpacingExtra="3dp"
                         android:text="@string/empty_queue_desc"
                         android:textColor="@color/text_secondary"
                         android:textSize="12.5sp" />

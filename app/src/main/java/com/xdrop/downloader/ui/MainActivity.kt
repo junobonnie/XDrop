@@ -1,43 +1,40 @@
 package com.xdrop.downloader.ui
 
 import android.Manifest
-import android.app.PendingIntent
-import android.app.PictureInPictureParams
-import android.app.RemoteAction
-import android.content.BroadcastReceiver
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.content.res.Configuration
-import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
-import android.util.Rational
 import android.view.View
+import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.xdrop.downloader.R
 import com.xdrop.downloader.core.ClipboardHelper
 import com.xdrop.downloader.core.DownloadEngine
 import com.xdrop.downloader.core.LinkParser
+import com.xdrop.downloader.core.MediaStoreSaver
 import com.xdrop.downloader.core.XAuthManager
 import com.xdrop.downloader.data.DownloadStatus
 import com.xdrop.downloader.data.EngineSnapshot
 import com.xdrop.downloader.data.LinkType
 import com.xdrop.downloader.data.MediaKind
+import com.xdrop.downloader.data.SaveTargetMode
+import com.xdrop.downloader.data.UserSettings
 import com.xdrop.downloader.databinding.ActivityMainBinding
+import com.xdrop.downloader.databinding.DialogGalleryPickerBinding
 import com.xdrop.downloader.databinding.DialogSettingsBinding
 import com.xdrop.downloader.service.FloatingPipService
 import kotlinx.coroutines.flow.collectLatest
@@ -52,6 +49,9 @@ class MainActivity : AppCompatActivity() {
 
     private var showingHistory = false
     private var latestSnapshot = EngineSnapshot()
+    private var suppressAutoFloatOnce = false
+    private var autoOpenedFloating = false
+    private var activeSettingsBinding: DialogSettingsBinding? = null
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -61,7 +61,18 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (!granted) {
-            Toast.makeText(this, "저장을 위해 저장소 권한이 필요합니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "저장소 권한 필요", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val mediaReadPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result.values.any { it }
+        if (granted) {
+            showGalleryAlbumPicker()
+        } else {
+            Toast.makeText(this, "갤러리 접근 권한 필요", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -69,10 +80,28 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) {
         if (Settings.canDrawOverlays(this)) {
-            FloatingPipService.start(this, expand = true)
-            Toast.makeText(this, "플로팅 입력창이 열렸습니다!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "권한 허용됨", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "권한이 허용되지 않았습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "권한 거부됨", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { contentResolver.takePersistableUriPermission(treeUri, flags) }
+            val label = MediaStoreSaver.formatTreeUriLabel(treeUri)
+            engine.settingsStore.updateSettings {
+                it.copy(
+                    saveTargetMode = SaveTargetMode.FOLDER,
+                    customFolderUri = treeUri.toString(),
+                    customFolderPath = label
+                )
+            }
+            activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
+            Toast.makeText(this, "폴더 설정됨: $label", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -81,21 +110,8 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         if (result.resultCode == RESULT_OK || XAuthManager.refreshState()) {
             if (latestSnapshot.failedCount > 0) {
-                Toast.makeText(
-                    this,
-                    "X 연동 완료! 실패한 항목을 자동으로 다시 받습니다.",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(this, "연동 완료 · 재시도 중", Toast.LENGTH_SHORT).show()
                 engine.retryFailed()
-            }
-        }
-    }
-
-    private val pipActionReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                ACTION_PIP_PASTE_DL -> downloadFromClipboard()
-                ACTION_PIP_STOP -> engine.cancelAll()
             }
         }
     }
@@ -110,7 +126,6 @@ class MainActivity : AppCompatActivity() {
         setupRecycler()
         setupControls()
         requestInitialPermissions()
-        registerPipReceiver()
         observeState()
         handleIncomingIntent(intent)
     }
@@ -121,35 +136,25 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
-    override fun onDestroy() {
-        runCatching { unregisterReceiver(pipActionReceiver) }
-        super.onDestroy()
+    override fun onResume() {
+        super.onResume()
+        suppressAutoFloatOnce = false
+        if (autoOpenedFloating) {
+            autoOpenedFloating = false
+            FloatingPipService.stop(this)
+        }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            latestSnapshot.isRunning &&
-            engine.settingsStore.settings.value.autoPipOnDownload &&
-            !isInPictureInPictureMode
-        ) {
-            enterNativePip()
+        if (suppressAutoFloatOnce) {
+            suppressAutoFloatOnce = false
+            return
         }
-    }
-
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        b.headerBar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
-        b.normalContent.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
-        b.nativePipContainer.visibility = if (isInPictureInPictureMode) View.VISIBLE else View.GONE
-        val pad = if (isInPictureInPictureMode) 0 else (16 * resources.displayMetrics.density).toInt()
-        val topPad = if (isInPictureInPictureMode) 0 else (12 * resources.displayMetrics.density).toInt()
-        (b.headerBar.parent as? View)?.setPadding(pad, topPad, pad, 0)
-        if (isInPictureInPictureMode) {
-            renderNativePip(latestSnapshot)
+        val shouldAutoFloat = engine.settingsStore.settings.value.autoFloatOnHome
+        if (shouldAutoFloat && Settings.canDrawOverlays(this)) {
+            autoOpenedFloating = true
+            FloatingPipService.start(this, expand = true)
         }
     }
 
@@ -158,9 +163,10 @@ class MainActivity : AppCompatActivity() {
             if (!task.savedUri.isNullOrBlank()) {
                 openSavedMedia(task.savedUri, task.media.mimeType)
             } else if (task.status == DownloadStatus.FAILED && task.needsLogin) {
+                suppressAutoFloatOnce = true
                 xLoginLauncher.launch(Intent(this, XLoginActivity::class.java))
             } else if (task.status == DownloadStatus.FAILED) {
-                Toast.makeText(this, task.errorMessage ?: "다운로드 실패", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, task.errorMessage ?: "다운로드 실패", Toast.LENGTH_SHORT).show()
             }
         }
         historyAdapter = HistoryAdapter { entry ->
@@ -188,7 +194,7 @@ class MainActivity : AppCompatActivity() {
         b.btnPaste.setOnClickListener {
             val clip = readClipboard()
             if (clip.isBlank()) {
-                Toast.makeText(this, "클립보드가 비어 있습니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "클립보드 비어 있음", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             ClipboardHelper.insertWithNewline(b.etLinks, clip)
@@ -207,20 +213,14 @@ class MainActivity : AppCompatActivity() {
                     enqueueAndNotify(clip)
                     return@setOnClickListener
                 }
-                Toast.makeText(this, "X 링크나 @유저명을 붙여넣어 주세요.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "링크를 입력하세요", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             enqueueAndNotify(raw)
         }
 
-        // Primary PiP button -> OS-native resizable & edge-stashable PiP (matches KSP style)
-        b.btnOpenPip.setOnClickListener {
-            enterNativePip()
-        }
-
-        // Secondary floating input button -> sleek resizable & edge-stashable overlay with EditText
         b.btnFloatInput.setOnClickListener {
-            launchFloatingInputWindow()
+            launchFloatingWindow(moveToBack = true)
         }
 
         b.btnSettings.setOnClickListener {
@@ -263,52 +263,31 @@ class MainActivity : AppCompatActivity() {
     private fun enqueueAndNotify(raw: String) {
         val parsed = engine.enqueueFromText(raw)
         if (parsed.isEmpty()) {
-            Toast.makeText(this, "유효한 X 링크를 찾지 못했습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "유효한 X 링크 없음", Toast.LENGTH_SHORT).show()
             return
         }
         b.etLinks.setText("")
         switchTab(showHistory = false)
-        val userCount = parsed.count { it.type == LinkType.USER_MEDIA }
-        val msg = if (userCount > 0) {
-            "${parsed.size}개 링크 스캔 및 최고화질 다운로드 시작!"
-        } else {
-            "${parsed.size}개 링크 최고화질 다운로드 시작!"
-        }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun downloadFromClipboard() {
-        val clip = readClipboard()
-        if (clip.isBlank()) {
-            Toast.makeText(this, "클립보드가 비어 있습니다.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val parsed = engine.enqueueFromText(clip)
-        if (parsed.isEmpty()) {
-            Toast.makeText(this, "클립보드에서 X 링크를 찾지 못했습니다.", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "${parsed.size}개 링크 다운로드 시작!", Toast.LENGTH_SHORT).show()
-        }
+        Toast.makeText(this, "${parsed.size}개 시작", Toast.LENGTH_SHORT).show()
     }
 
     private fun updateDetectedSummary(text: String) {
         val links = LinkParser.extractLinks(text)
         if (links.isEmpty()) {
-            b.tvDetectedSummary.text = "게시물 · 유저(@handle) · 이미지 · 동영상 · GIF · t.co 지원"
-            b.tvDetectedSummary.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            b.tvDetectedSummary.visibility = View.GONE
             return
         }
         val counts = links.groupingBy { it.type }.eachCount()
         val parts = buildList {
             counts[LinkType.POST]?.let { add("게시물 $it") }
-            counts[LinkType.USER_MEDIA]?.let { add("유저 전체 $it") }
-            counts[LinkType.DIRECT_IMAGE]?.let { add("이미지 $it") }
+            counts[LinkType.USER_MEDIA]?.let { add("유저 $it") }
+            counts[LinkType.DIRECT_IMAGE]?.let { add("사진 $it") }
             counts[LinkType.DIRECT_VIDEO]?.let { add("동영상 $it") }
             counts[LinkType.DIRECT_GIF]?.let { add("GIF $it") }
-            counts[LinkType.SHORT_LINK]?.let { add("단축 링크 $it") }
+            counts[LinkType.SHORT_LINK]?.let { add("단축 $it") }
         }
-        b.tvDetectedSummary.text = "감지됨 ${links.size}개 · ${parts.joinToString(" · ")}"
-        b.tvDetectedSummary.setTextColor(ContextCompat.getColor(this, R.color.accent_blue))
+        b.tvDetectedSummary.visibility = View.VISIBLE
+        b.tvDetectedSummary.text = "${links.size}개 · ${parts.joinToString(" · ")}"
     }
 
     private fun observeState() {
@@ -318,13 +297,12 @@ class MainActivity : AppCompatActivity() {
                 if (b.chipVideos.isChecked != s.includeVideos) b.chipVideos.isChecked = s.includeVideos
                 if (b.chipGifs.isChecked != s.includeGifs) b.chipGifs.isChecked = s.includeGifs
                 if (b.chipFolder.isChecked != s.groupByUserFolder) b.chipFolder.isChecked = s.groupByUserFolder
-                syncNativePipParams(latestSnapshot)
             }
         }
 
         lifecycleScope.launch {
             FloatingPipService.isRunningFlow.collectLatest { active ->
-                b.btnFloatInput.alpha = if (active) 1f else 0.85f
+                b.btnFloatInput.alpha = if (active) 1f else 0.9f
             }
         }
 
@@ -332,7 +310,6 @@ class MainActivity : AppCompatActivity() {
             engine.snapshot.collectLatest { snap ->
                 latestSnapshot = snap
                 renderSnapshot(snap)
-                syncNativePipParams(snap)
             }
         }
     }
@@ -342,7 +319,7 @@ class MainActivity : AppCompatActivity() {
         if (snap.isRunning) {
             val total = snap.totalFound
             val done = snap.completedCount + snap.skippedCount + snap.failedCount
-            b.tvBannerTitle.text = snap.statusText.ifBlank { "다운로드 중..." }
+            b.tvBannerTitle.text = snap.statusText.ifBlank { "다운로드 중" }
             b.tvBannerSub.text = buildString {
                 if (snap.activeDetail.isNotBlank()) {
                     append(snap.activeDetail)
@@ -359,8 +336,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        b.tabQueue.text = if (snap.totalFound == 0) "다운로드 대기열" else "대기열 (${snap.totalFound})"
-        b.tabHistory.text = if (snap.history.isEmpty()) "완료 기록" else "기록 (${snap.history.size})"
+        b.tabQueue.text = if (snap.totalFound == 0) "대기열" else "대기열 (${snap.totalFound})"
+        b.tabHistory.text = if (snap.history.isEmpty()) "기록" else "기록 (${snap.history.size})"
 
         b.btnRetryFailed.visibility =
             if (!showingHistory && snap.failedCount > 0) View.VISIBLE else View.GONE
@@ -380,153 +357,27 @@ class MainActivity : AppCompatActivity() {
             b.tvEmptyTitle.text = getString(R.string.empty_queue_title)
             b.tvEmptyDesc.text = getString(R.string.empty_queue_desc)
         }
-
-        if (isInPictureInPictureMode) {
-            renderNativePip(snap)
-        }
     }
 
-    private fun renderNativePip(snap: EngineSnapshot) {
-        val total = snap.totalFound
-        val done = snap.completedCount + snap.skippedCount + snap.failedCount
-        val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
-
-        b.tvNativePipPercent.text = when {
-            snap.isScanning && total <= 0 -> "스캔"
-            snap.isRunning -> "$pct%"
-            total > 0 -> "100%"
-            else -> "대기"
-        }
-
-        b.nativePipProgress.isIndeterminate = snap.isScanning && total <= 0
-        if (!b.nativePipProgress.isIndeterminate) {
-            b.nativePipProgress.max = 100
-            b.nativePipProgress.progress = when {
-                snap.isRunning -> pct
-                total > 0 -> 100
-                else -> 0
-            }
-        }
-
-        b.tvNativePipStatus.text = when {
-            snap.isScanning && total <= 0 -> snap.statusText.ifBlank { "링크 스캔 중…" }
-            snap.isRunning -> "$done / $total 개 다운로드 중"
-            total > 0 -> "완료 ${snap.completedCount}" +
-                (if (snap.skippedCount > 0) " · 중복 ${snap.skippedCount}" else "") +
-                (if (snap.failedCount > 0) " · 실패 ${snap.failedCount}" else "")
-            else -> "PiP 탭 → 링크 입력 / 클립보드 받기"
-        }
-    }
-
-    private fun buildNativePipParams(snap: EngineSnapshot): PictureInPictureParams? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-
-        val inputPending = PendingIntent.getActivity(
-            this,
-            41,
-            Intent(this, QuickLinkInputActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val pastePending = PendingIntent.getActivity(
-            this,
-            42,
-            Intent(this, ClipboardPasteActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val actions = mutableListOf(
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_action_edit),
-                "링크 입력",
-                "PiP 위에서 링크를 직접 붙여넣거나 입력",
-                inputPending
-            ),
-            RemoteAction(
-                Icon.createWithResource(this, R.drawable.ic_action_download),
-                "클립보드 받기",
-                "클립보드에 복사한 X 링크를 최고화질로 다운로드",
-                pastePending
-            )
-        )
-        if (snap.isRunning) {
-            val stopPending = PendingIntent.getBroadcast(
-                this,
-                43,
-                Intent(ACTION_PIP_STOP).setPackage(packageName),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            actions.add(
-                RemoteAction(
-                    Icon.createWithResource(this, R.drawable.ic_action_stop),
-                    "중지",
-                    "진행 중인 다운로드 중지",
-                    stopPending
-                )
-            )
-        }
-
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(20, 9))
-            .setActions(actions)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val autoEnter = snap.isRunning && engine.settingsStore.settings.value.autoPipOnDownload
-            builder.setAutoEnterEnabled(autoEnter)
-            builder.setSeamlessResizeEnabled(true)
-        }
-        return builder.build()
-    }
-
-    private var lastPipParamsKey: Pair<Boolean, Boolean>? = null
-
-    private fun syncNativePipParams(snap: EngineSnapshot) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
-            val key = snap.isRunning to engine.settingsStore.settings.value.autoPipOnDownload
-            if (key == lastPipParamsKey) return
-            lastPipParamsKey = key
-            runCatching {
-                buildNativePipParams(snap)?.let { setPictureInPictureParams(it) }
-            }
-        }
-    }
-
-    private fun enterNativePip() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
-            launchFloatingInputWindow()
-            return
-        }
-        val params = buildNativePipParams(latestSnapshot) ?: return
-        runCatching {
-            enterPictureInPictureMode(params)
-            Toast.makeText(this, "PiP 탭 → [링크 입력] 또는 [클립보드 받기]", Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            Toast.makeText(this, "이 기기에서 기본 PiP 모드를 열 수 없습니다.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun launchFloatingInputWindow() {
+    private fun launchFloatingWindow(moveToBack: Boolean) {
         if (FloatingPipService.isRunningFlow.value) {
+            autoOpenedFloating = false
             FloatingPipService.stop(this)
-            Toast.makeText(this, "플로팅 입력창을 닫았습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "플로팅 창 종료", Toast.LENGTH_SHORT).show()
             return
         }
         if (Settings.canDrawOverlays(this)) {
+            autoOpenedFloating = false
             FloatingPipService.start(this, expand = true)
-            Toast.makeText(this, "크기 조절·옆으로 치우기가 가능한 입력창이 열렸습니다!", Toast.LENGTH_SHORT).show()
+            if (moveToBack) {
+                suppressAutoFloatOnce = true
+                moveTaskToBack(true)
+            }
         } else {
             MaterialAlertDialogBuilder(this)
-                .setTitle("플로팅 입력창 권한 필요")
-                .setMessage(
-                    "다른 앱 위에서 직접 링크를 타이핑·붙여넣기 하려면 " +
-                        "'다른 앱 위에 표시' 권한을 허용해 주세요.\n\n" +
-                        "진행률 확인과 클립보드 받기만 하실 때는 상단 'PiP' 버튼으로 권한 없이 바로 쓸 수 있습니다."
-                )
-                .setPositiveButton("권한 허용하러 가기") { _, _ ->
-                    requestOverlayPermission()
-                }
+                .setTitle("플로팅 권한 필요")
+                .setMessage("다른 앱 위에 표시 권한을 허용하세요.")
+                .setPositiveButton("설정") { _, _ -> requestOverlayPermission() }
                 .setNegativeButton("취소", null)
                 .show()
         }
@@ -551,6 +402,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestOverlayPermission() {
+        suppressAutoFloatOnce = true
         val intent = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:$packageName")
@@ -561,17 +413,21 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsSheet() {
         val dialog = BottomSheetDialog(this)
         val sb = DialogSettingsBinding.inflate(layoutInflater)
+        activeSettingsBinding = sb
+        dialog.setOnDismissListener {
+            if (activeSettingsBinding === sb) activeSettingsBinding = null
+        }
         dialog.setContentView(sb.root)
 
         val loggedIn = XAuthManager.refreshState()
         if (loggedIn) {
-            sb.tvXLoginStatus.text = "연동됨 · 쿠키 자동 관리 중"
+            sb.tvXLoginStatus.text = "연동됨"
             sb.tvXLoginStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
             sb.btnXLoginAction.text = "해제"
             sb.btnXLoginAction.setBackgroundResource(R.drawable.bg_btn_secondary)
             sb.btnXLoginAction.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
         } else {
-            sb.tvXLoginStatus.text = "미연동 · 1회 로그인 시 쿠키 자동 관리"
+            sb.tvXLoginStatus.text = "미연동"
             sb.tvXLoginStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             sb.btnXLoginAction.text = "연동"
             sb.btnXLoginAction.setBackgroundResource(R.drawable.bg_btn_blue)
@@ -580,19 +436,59 @@ class MainActivity : AppCompatActivity() {
         sb.btnXLoginAction.setOnClickListener {
             if (XAuthManager.isLoggedIn.value) {
                 XAuthManager.clearSession()
-                Toast.makeText(this, "X 계정 연동을 해제했습니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "연동 해제됨", Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             } else {
                 dialog.dismiss()
+                suppressAutoFloatOnce = true
                 xLoginLauncher.launch(Intent(this, XLoginActivity::class.java))
             }
         }
 
         val current = engine.settingsStore.settings.value
+        bindSaveLocationUi(sb, current)
+
+        sb.cgSaveMode.setOnCheckedStateChangeListener { _, ids ->
+            val mode = when (ids.firstOrNull()) {
+                R.id.chipSaveFolder -> SaveTargetMode.FOLDER
+                else -> SaveTargetMode.DEFAULT
+            }
+            engine.settingsStore.updateSettings { it.copy(saveTargetMode = mode) }
+            bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+        }
+
+        sb.btnPickGallery.setOnClickListener {
+            requestGalleryAlbumPicker()
+        }
+
+        sb.btnPickFolder.setOnClickListener {
+            suppressAutoFloatOnce = true
+            runCatching { folderPickerLauncher.launch(null) }
+                .onFailure { Toast.makeText(this, "폴더 선택기를 열 수 없음", Toast.LENGTH_SHORT).show() }
+        }
+
+        sb.btnEditFolderPath.setOnClickListener {
+            showTextInputDialog(
+                title = "저장 폴더 경로",
+                hint = "예: Download/XDrop, Pictures/X",
+                initial = engine.settingsStore.settings.value.customFolderPath
+            ) { input ->
+                val cleaned = MediaStoreSaver.normalizeRelativeFolderPath(input, isImage = true)
+                engine.settingsStore.updateSettings {
+                    it.copy(
+                        saveTargetMode = SaveTargetMode.FOLDER,
+                        customFolderUri = "",
+                        customFolderPath = cleaned
+                    )
+                }
+                bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+            }
+        }
+
         sb.swGroupFolder.isChecked = current.groupByUserFolder
         sb.swSkipDup.isChecked = current.skipDuplicates
         sb.swIncludeQuote.isChecked = current.includeQuotedMedia
-        sb.swAutoPip.isChecked = current.autoPipOnDownload
+        sb.swAutoFloat.isChecked = current.autoFloatOnHome
         sb.swConvertGif.isChecked = current.convertGifToGif
 
         when (current.maxConcurrency) {
@@ -619,8 +515,11 @@ class MainActivity : AppCompatActivity() {
         sb.swIncludeQuote.setOnCheckedChangeListener { _, checked ->
             engine.settingsStore.updateSettings { it.copy(includeQuotedMedia = checked) }
         }
-        sb.swAutoPip.setOnCheckedChangeListener { _, checked ->
-            engine.settingsStore.updateSettings { it.copy(autoPipOnDownload = checked) }
+        sb.swAutoFloat.setOnCheckedChangeListener { _, checked ->
+            engine.settingsStore.updateSettings { it.copy(autoFloatOnHome = checked) }
+            if (checked && !Settings.canDrawOverlays(this)) {
+                requestOverlayPermission()
+            }
         }
         sb.swConvertGif.setOnCheckedChangeListener { _, checked ->
             engine.settingsStore.updateSettings { it.copy(convertGifToGif = checked) }
@@ -654,18 +553,125 @@ class MainActivity : AppCompatActivity() {
 
         sb.btnClearHistory.setOnClickListener {
             engine.settingsStore.clearHistory()
-            Toast.makeText(this, "다운로드 기록을 비웠습니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "기록 삭제됨", Toast.LENGTH_SHORT).show()
             dialog.dismiss()
         }
 
         dialog.show()
     }
 
+    private fun bindSaveLocationUi(sb: DialogSettingsBinding, s: UserSettings) {
+        when (s.saveTargetMode) {
+            SaveTargetMode.DEFAULT -> {
+                if (!sb.chipSaveDefault.isChecked) sb.chipSaveDefault.isChecked = true
+                sb.saveFolderActions.visibility = View.GONE
+                sb.tvSavePathValue.text = "유저: Pictures·Movies/XDrop · 그 외: Download"
+            }
+            SaveTargetMode.FOLDER -> {
+                if (!sb.chipSaveFolder.isChecked) sb.chipSaveFolder.isChecked = true
+                sb.saveFolderActions.visibility = View.VISIBLE
+                val pathLabel = s.customFolderPath.ifBlank { "Download/XDrop" }
+                sb.tvSavePathValue.text = pathLabel
+            }
+        }
+    }
+
+    private fun requestGalleryAlbumPicker() {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO
+            )
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val alreadyGranted = perms.any {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (alreadyGranted) {
+            showGalleryAlbumPicker()
+        } else {
+            suppressAutoFloatOnce = true
+            mediaReadPermLauncher.launch(perms)
+        }
+    }
+
+    private fun showGalleryAlbumPicker() {
+        lifecycleScope.launch {
+            val albums = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                MediaStoreSaver.loadGalleryAlbums(this@MainActivity)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (albums.isEmpty()) {
+                Toast.makeText(this@MainActivity, "갤러리 앨범 없음", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            val pickerDialog = BottomSheetDialog(this@MainActivity)
+            val gb = DialogGalleryPickerBinding.inflate(layoutInflater)
+            pickerDialog.setContentView(gb.root)
+            pickerDialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            pickerDialog.behavior.skipCollapsed = true
+
+            val targetHeight = (resources.displayMetrics.heightPixels * 0.68f).toInt()
+            gb.rvGalleryAlbums.layoutParams = gb.rvGalleryAlbums.layoutParams.apply {
+                height = targetHeight
+            }
+
+            gb.btnCloseGallery.setOnClickListener { pickerDialog.dismiss() }
+
+            val currentPath = engine.settingsStore.settings.value.customFolderPath
+            gb.rvGalleryAlbums.layoutManager = GridLayoutManager(this@MainActivity, 2)
+            gb.rvGalleryAlbums.adapter = GalleryAlbumAdapter(
+                albums = albums,
+                selectedPath = currentPath
+            ) { chosen ->
+                engine.settingsStore.updateSettings {
+                    it.copy(
+                        saveTargetMode = SaveTargetMode.FOLDER,
+                        customFolderUri = "",
+                        customFolderPath = chosen.relativePath
+                    )
+                }
+                activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
+                Toast.makeText(this@MainActivity, "저장 폴더: ${chosen.relativePath}", Toast.LENGTH_SHORT).show()
+                pickerDialog.dismiss()
+            }
+
+            pickerDialog.show()
+        }
+    }
+
+    private fun showTextInputDialog(
+        title: String,
+        hint: String,
+        initial: String,
+        onConfirm: (String) -> Unit
+    ) {
+        val pad = (18 * resources.displayMetrics.density).toInt()
+        val input = EditText(this).apply {
+            this.hint = hint
+            setText(initial)
+            setSelection(text.length)
+            setSingleLine(true)
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(input)
+            .setPositiveButton("저장") { _, _ ->
+                val value = input.text?.toString().orEmpty().trim()
+                if (value.isNotBlank()) onConfirm(value)
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_REQUEST_OVERLAY, false)) {
             intent.removeExtra(EXTRA_REQUEST_OVERLAY)
-            launchFloatingInputWindow()
+            launchFloatingWindow(moveToBack = false)
             return
         }
         when (intent.action) {
@@ -687,6 +693,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSavedMedia(uriStr: String, mimeType: String) {
+        suppressAutoFloatOnce = true
         runCatching {
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(Uri.parse(uriStr), mimeType)
@@ -694,7 +701,8 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(viewIntent)
         }.onFailure {
-            Toast.makeText(this, "파일을 열 수 있는 앱이 없습니다.", Toast.LENGTH_SHORT).show()
+            suppressAutoFloatOnce = false
+            Toast.makeText(this, "열 수 있는 앱 없음", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -703,6 +711,7 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                suppressAutoFloatOnce = true
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -710,21 +719,9 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                suppressAutoFloatOnce = true
                 storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
-        }
-    }
-
-    private fun registerPipReceiver() {
-        val filter = IntentFilter().apply {
-            addAction(ACTION_PIP_PASTE_DL)
-            addAction(ACTION_PIP_STOP)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(pipActionReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(pipActionReceiver, filter)
         }
     }
 
@@ -732,7 +729,5 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_REQUEST_OVERLAY = "extra_request_overlay"
-        private const val ACTION_PIP_PASTE_DL = "com.xdrop.downloader.action.PIP_PASTE_DL"
-        private const val ACTION_PIP_STOP = "com.xdrop.downloader.action.PIP_STOP"
     }
 }

@@ -33,9 +33,11 @@ object ThumbnailLoader {
         imageView: ImageView,
         savedUri: String?,
         remoteUrl: String?,
-        isVideo: Boolean
+        isVideo: Boolean,
+        sizePx: Int = 160
     ) {
-        val key = savedUri ?: remoteUrl ?: return
+        val rawKey = savedUri ?: remoteUrl ?: return
+        val key = if (sizePx == 160) rawKey else "$rawKey#$sizePx"
         imageView.tag = key
         val cached = synchronized(cache) { cache.get(key) }
         if (cached != null && !cached.isRecycled) {
@@ -49,8 +51,8 @@ object ThumbnailLoader {
                 // Skip decode if RecyclerView already recycled this ImageView for another item
                 if (imageView.tag != key) return@withPermit null
                 try {
-                    loadFromLocal(appContext, savedUri, isVideo)
-                        ?: loadFromRemote(remoteUrl)
+                    loadFromLocal(appContext, savedUri, isVideo, sizePx)
+                        ?: loadFromRemote(remoteUrl, sizePx)
                 } catch (_: OutOfMemoryError) {
                     synchronized(cache) { cache.evictAll() }
                     null
@@ -70,15 +72,20 @@ object ThumbnailLoader {
         }
     }
 
-    private fun loadFromLocal(context: Context, uriString: String?, isVideo: Boolean): Bitmap? {
+    private fun loadFromLocal(
+        context: Context,
+        uriString: String?,
+        isVideo: Boolean,
+        sizePx: Int
+    ): Bitmap? {
         if (uriString.isNullOrBlank()) return null
         val uri = Uri.parse(uriString)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
-            context.contentResolver.loadThumbnail(uri, Size(160, 160), null)
+            context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
         } else if (isVideo && uri.scheme == "file") {
             val path = uri.path ?: return null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ThumbnailUtils.createVideoThumbnail(File(path), Size(160, 160), null)
+                ThumbnailUtils.createVideoThumbnail(File(path), Size(sizePx, sizePx), null)
             } else {
                 @Suppress("DEPRECATION")
                 ThumbnailUtils.createVideoThumbnail(path, MediaStore.Images.Thumbnails.MINI_KIND)
@@ -90,7 +97,7 @@ object ThumbnailLoader {
             }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val opts = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 160, 160)
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, sizePx, sizePx)
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
             context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -99,7 +106,7 @@ object ThumbnailLoader {
         }
     }
 
-    private fun loadFromRemote(url: String?): Bitmap? {
+    private fun loadFromRemote(url: String?, sizePx: Int): Bitmap? {
         if (url.isNullOrBlank()) return null
         val req = Request.Builder()
             .url(url.replace("name=orig", "name=small"))
@@ -111,7 +118,7 @@ object ThumbnailLoader {
             val bytes = resp.body?.bytes() ?: return@use null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 160, 160)
+            val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, sizePx, sizePx)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.RGB_565

@@ -84,7 +84,7 @@ class FloatingPipService : Service() {
         }
 
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "다른 앱 위에 표시 권한이 필요합니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "플로팅 권한 필요", Toast.LENGTH_SHORT).show()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -116,8 +116,8 @@ class FloatingPipService : Service() {
         )
         val notif: Notification = NotificationCompat.Builder(this, XDropApp.CHANNEL_PIP)
             .setSmallIcon(R.drawable.ic_stat_xdrop)
-            .setContentTitle("XDrop 플로팅 입력창 실행 중")
-            .setContentText("크기 조절·화면 가장자리로 치우기가 가능합니다.")
+            .setContentTitle("XDrop 플로팅 창")
+            .setContentText("탭하여 열기")
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(0, "닫기", closeIntent)
@@ -231,7 +231,7 @@ class FloatingPipService : Service() {
         // Enable keyboard focus only when tapping EditText
         etInput?.setOnTouchListener { v, event ->
             if (event.action == MotionEvent.ACTION_DOWN) {
-                setWindowFocusable(true)
+                setWindowFocusable(focusable = true, allowIme = true)
                 v.post {
                     v.requestFocus()
                     getSystemService(InputMethodManager::class.java)
@@ -242,35 +242,22 @@ class FloatingPipService : Service() {
         }
 
         btnPasteGo.setOnClickListener {
-            val clip = readClipboardText()
-            if (clip.isBlank()) {
-                Toast.makeText(this, "클립보드가 비어 있습니다.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val parsed = engine.enqueueFromText(clip)
-            if (parsed.isEmpty()) {
-                etInput?.setText(clip)
-                Toast.makeText(this, "X 링크를 찾지 못했습니다.", Toast.LENGTH_SHORT).show()
-            } else {
-                etInput?.setText("")
-                hideKeyboardAndUnfocus()
-                Toast.makeText(this, "${parsed.size}개 링크 다운로드 시작!", Toast.LENGTH_SHORT).show()
-            }
+            pasteAndDownloadImmediately()
         }
 
         btnDownload.setOnClickListener {
             val raw = etInput?.text?.toString().orEmpty()
             if (raw.isBlank()) {
-                Toast.makeText(this, "링크를 입력하거나 붙여넣으세요.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "링크를 입력하세요", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val parsed = engine.enqueueFromText(raw)
             if (parsed.isEmpty()) {
-                Toast.makeText(this, "유효한 X 링크를 찾지 못했습니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "유효한 X 링크 없음", Toast.LENGTH_SHORT).show()
             } else {
                 etInput?.setText("")
                 hideKeyboardAndUnfocus()
-                Toast.makeText(this, "${parsed.size}개 링크 다운로드 시작!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "${parsed.size}개 시작", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -457,14 +444,25 @@ class FloatingPipService : Service() {
         btnToggleInput?.text = if (isInputOpen) "접기" else "입력"
     }
 
-    private fun setWindowFocusable(focusable: Boolean) {
-        if (isFocusable == focusable) return
+    private var imeAllowed = false
+    private var pendingClipboardRead = false
+
+    private fun setWindowFocusable(focusable: Boolean, allowIme: Boolean = false) {
+        if (isFocusable == focusable && imeAllowed == allowIme) return
         val lp = layoutParams ?: return
         isFocusable = focusable
+        imeAllowed = focusable && allowIme
         lp.flags = if (focusable) {
-            lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            var f = lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            f = if (allowIme) {
+                f and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
+            } else {
+                f or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            }
+            f
         } else {
-            lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            (lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
         }
         runCatching { windowManager.updateViewLayout(rootView, lp) }
     }
@@ -475,7 +473,84 @@ class FloatingPipService : Service() {
                 ?.hideSoftInputFromWindow(et.windowToken, 0)
             et.clearFocus()
         }
-        setWindowFocusable(false)
+        setWindowFocusable(focusable = false, allowIme = false)
+    }
+
+    private fun pasteAndDownloadImmediately() {
+        // Android 10-15 blocks ClipboardManager.getPrimaryClip() unless this window has focus.
+        // Fast path: if already focused, read immediately.
+        val root = rootView ?: return
+        if (root.hasWindowFocus()) {
+            val clip = readClipboardText()
+            if (clip.isNotBlank()) {
+                handleImmediatePasteResult(clip)
+                return
+            }
+        }
+
+        if (pendingClipboardRead) return
+        pendingClipboardRead = true
+
+        // Temporarily make overlay focusable without popping up the soft keyboard
+        val keepKeyboardClosed = !(etInput?.hasFocus() == true && imeAllowed)
+        setWindowFocusable(focusable = true, allowIme = !keepKeyboardClosed)
+        root.isFocusableInTouchMode = true
+        root.requestFocus()
+
+        var finished = false
+        val listenerHolder = arrayOfNulls<android.view.ViewTreeObserver.OnWindowFocusChangeListener>(1)
+
+        fun finishPasteAttempt() {
+            if (finished) return
+            finished = true
+            pendingClipboardRead = false
+            listenerHolder[0]?.let { l ->
+                runCatching { root.viewTreeObserver.removeOnWindowFocusChangeListener(l) }
+            }
+            if (rootView !== root) return
+            val clip = readClipboardText()
+            if (keepKeyboardClosed) {
+                setWindowFocusable(focusable = false, allowIme = false)
+            }
+            handleImmediatePasteResult(clip)
+        }
+
+        val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && !finished) {
+                // Small delay lets Android's clipboard service recognize the newly focused window
+                root.postDelayed({ finishPasteAttempt() }, 40L)
+            }
+        }
+        listenerHolder[0] = focusListener
+        root.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+
+        // Fallback retries in case OnWindowFocusChangeListener doesn't fire on some skins
+        root.postDelayed({
+            if (!finished && (root.hasWindowFocus() || readClipboardText().isNotBlank())) {
+                finishPasteAttempt()
+            }
+        }, 140L)
+        root.postDelayed({
+            if (!finished) {
+                finishPasteAttempt()
+            }
+        }, 420L)
+    }
+
+    private fun handleImmediatePasteResult(clip: String) {
+        if (clip.isBlank()) {
+            Toast.makeText(this, "클립보드 비어 있음", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val parsed = engine.enqueueFromText(clip)
+        if (parsed.isEmpty()) {
+            etInput?.setText(clip)
+            Toast.makeText(this, "유효한 X 링크 없음", Toast.LENGTH_SHORT).show()
+        } else {
+            etInput?.setText("")
+            hideKeyboardAndUnfocus()
+            Toast.makeText(this, "${parsed.size}개 시작", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun readClipboardText(): String = ClipboardHelper.readClipboard(this)
@@ -503,11 +578,11 @@ class FloatingPipService : Service() {
         tvEdgeBadge?.text = if (snap.isRunning && total > 0) "$pct%" else "X"
 
         tvStatus?.text = when {
-            snap.isScanning && total <= 0 -> snap.statusText.ifBlank { "스캔 중…" }
-            snap.isRunning -> "$done / $total 개 다운로드 중"
+            snap.isScanning && total <= 0 -> snap.statusText.ifBlank { "분석 중" }
+            snap.isRunning -> "$done / $total 받는 중"
             total > 0 -> "완료 ${snap.completedCount} · 중복 ${snap.skippedCount}" +
                 (if (snap.failedCount > 0) " · 실패 ${snap.failedCount}" else "")
-            else -> "링크 붙여넣기로 바로 시작"
+            else -> "링크 붙여넣기"
         }
 
         progressBar?.apply {

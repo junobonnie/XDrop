@@ -120,12 +120,12 @@ class DownloadService : Service() {
         val total = snap.totalFound
         val done = snap.completedCount + snap.skippedCount + snap.failedCount
         val title = if (snap.isScanning) {
-            snap.statusText.ifBlank { "X 미디어 스캔 중..." }
+            snap.statusText.ifBlank { "분석 중" }
         } else {
-            "XDrop 다운로드 중 ($done/$total)"
+            "다운로드 중 ($done/$total)"
         }
         val text = snap.activeDetail.ifBlank {
-            "완료 ${snap.completedCount} · 건너뜀 ${snap.skippedCount} · 실패 ${snap.failedCount}"
+            "완료 ${snap.completedCount} · 중복 ${snap.skippedCount} · 실패 ${snap.failedCount}"
         }
 
         return NotificationCompat.Builder(this, XDropApp.CHANNEL_DOWNLOAD)
@@ -154,8 +154,8 @@ class DownloadService : Service() {
         )
         val notification = NotificationCompat.Builder(this, XDropApp.CHANNEL_DOWNLOAD)
             .setSmallIcon(R.drawable.ic_stat_xdrop)
-            .setContentTitle("XDrop 다운로드 완료")
-            .setContentText(summary.ifBlank { "갤러리에서 확인하세요." })
+            .setContentTitle("다운로드 완료")
+            .setContentText(summary.ifBlank { "완료" })
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .build()
@@ -197,8 +197,8 @@ class DownloadService : Service() {
             )
             val notification = NotificationCompat.Builder(context, XDropApp.CHANNEL_DOWNLOAD)
                 .setSmallIcon(R.drawable.ic_stat_xdrop)
-                .setContentTitle("XDrop 다운로드 완료")
-                .setContentText(summary.ifBlank { "갤러리에서 확인하세요." })
+                .setContentTitle("다운로드 완료")
+                .setContentText(summary.ifBlank { "완료" })
                 .setAutoCancel(true)
                 .setContentIntent(openIntent)
                 .build()
