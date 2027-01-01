@@ -2,15 +2,22 @@ package com.xdrop.downloader.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("xdrop_prefs", Context.MODE_PRIVATE)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<UserSettings> = _settings.asStateFlow()
@@ -74,20 +81,32 @@ class SettingsStore(context: Context) {
     }
 
     private val historyLock = Any()
+    private var pendingSaveJob: Job? = null
 
     fun addHistory(entry: HistoryEntry) {
         synchronized(historyLock) {
             val updated = (listOf(entry) + _history.value.filterNot { it.id == entry.id })
                 .take(MAX_HISTORY)
             _history.value = updated
-            saveHistory(updated)
+            scheduleHistorySaveLocked()
         }
     }
 
     fun clearHistory() {
         synchronized(historyLock) {
+            pendingSaveJob?.cancel()
+            pendingSaveJob = null
             _history.value = emptyList()
             prefs.edit().remove(KEY_HISTORY).apply()
+        }
+    }
+
+    private fun scheduleHistorySaveLocked() {
+        pendingSaveJob?.cancel()
+        pendingSaveJob = ioScope.launch {
+            delay(HISTORY_SAVE_DEBOUNCE_MS)
+            val snapshot = synchronized(historyLock) { _history.value }
+            saveHistory(snapshot)
         }
     }
 
@@ -157,5 +176,6 @@ class SettingsStore(context: Context) {
         private const val KEY_CUSTOM_FOLDER_PATH = "custom_folder_path"
         private const val KEY_HISTORY = "history_json"
         private const val MAX_HISTORY = 300
+        private const val HISTORY_SAVE_DEBOUNCE_MS = 1500L
     }
 }

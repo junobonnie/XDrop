@@ -15,10 +15,17 @@ class GifEncoder(
 ) {
     private var headerWritten = false
     private var finished = false
+    private val pixelCount = width * height
+    private val rBuf = IntArray(pixelCount)
+    private val gBuf = IntArray(pixelCount)
+    private val bBuf = IntArray(pixelCount)
+    private val indexOut = ByteArray(pixelCount)
+    private val ditherCache = IntArray(32768)
+    private val nearestCache = IntArray(4096)
 
     fun addFrame(argbPixels: IntArray, delayCs: Int, useDithering: Boolean = true) {
         check(!finished) { "GifEncoder already finished" }
-        require(argbPixels.size == width * height) { "Pixel array size mismatch" }
+        require(argbPixels.size == pixelCount) { "Pixel array size mismatch" }
 
         if (!headerWritten) {
             writeHeader()
@@ -101,8 +108,9 @@ class GifEncoder(
     }
 
     private fun mapPixelsNearest(argb: IntArray, palette: IntArray): ByteArray {
-        val out = ByteArray(argb.size)
-        val cache = IntArray(4096) { -1 } // 4-bit per channel lookup cache
+        val out = indexOut
+        nearestCache.fill(-1)
+        val cache = nearestCache
         for (i in argb.indices) {
             val c = argb[i]
             val r = (c shr 16) and 0xFF
@@ -125,11 +133,7 @@ class GifEncoder(
         h: Int,
         palette: IntArray
     ): ByteArray {
-        val out = ByteArray(w * h)
-        // Store RGB errors in compact IntArray (fixed-point scaled by 16 for speed & zero GC)
-        val rBuf = IntArray(w * h)
-        val gBuf = IntArray(w * h)
-        val bBuf = IntArray(w * h)
+        val out = indexOut
         for (i in argb.indices) {
             val c = argb[i]
             rBuf[i] = (c shr 16) and 0xFF
@@ -137,7 +141,8 @@ class GifEncoder(
             bBuf[i] = c and 0xFF
         }
 
-        val cache = IntArray(32768) { -1 } // 5-bit per channel lookup cache
+        ditherCache.fill(-1)
+        val cache = ditherCache
 
         for (y in 0 until h) {
             val rowOffset = y * w

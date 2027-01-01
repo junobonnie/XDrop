@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
+import java.lang.ref.WeakReference
 
 object ThumbnailLoader {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -46,10 +47,12 @@ object ThumbnailLoader {
         }
 
         val appContext = context.applicationContext
+        val imageViewRef = WeakReference(imageView)
         scope.launch {
             val bitmap = decodeSemaphore.withPermit {
-                // Skip decode if RecyclerView already recycled this ImageView for another item
-                if (imageView.tag != key) return@withPermit null
+                // Skip decode if view was GC'd or RecyclerView recycled it for another item
+                val currentView = imageViewRef.get() ?: return@withPermit null
+                if (currentView.tag != key) return@withPermit null
                 try {
                     loadFromLocal(appContext, savedUri, isVideo, sizePx)
                         ?: loadFromRemote(remoteUrl, sizePx)
@@ -64,8 +67,9 @@ object ThumbnailLoader {
             if (bitmap != null && !bitmap.isRecycled) {
                 synchronized(cache) { cache.put(key, bitmap) }
                 withContext(Dispatchers.Main) {
-                    if (imageView.tag == key && !bitmap.isRecycled) {
-                        imageView.setImageBitmap(bitmap)
+                    val target = imageViewRef.get()
+                    if (target != null && target.tag == key && !bitmap.isRecycled) {
+                        target.setImageBitmap(bitmap)
                     }
                 }
             }

@@ -89,7 +89,10 @@ class FloatingPipService : Service() {
             return START_NOT_STICKY
         }
 
-        promoteForeground()
+        if (!promoteForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (rootView == null) {
             createOverlay()
@@ -98,10 +101,10 @@ class FloatingPipService : Service() {
             val expand = intent?.getBooleanExtra(EXTRA_EXPAND, true) ?: true
             if (expand) unstash() else stashToNearestEdge()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    private fun promoteForeground() {
+    private fun promoteForeground(): Boolean {
         val openIntent = PendingIntent.getActivity(
             this,
             10,
@@ -123,15 +126,18 @@ class FloatingPipService : Service() {
             .addAction(0, "닫기", closeIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIF_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIF_ID, notif)
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     @SuppressLint("InflateParams")

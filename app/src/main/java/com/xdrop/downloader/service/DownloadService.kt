@@ -47,7 +47,13 @@ class DownloadService : Service() {
                 startObserving()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6h/day limit for dataSync FGS; stop cleanly instead of crashing.
+        engine.cancelAll()
+        stopSelfSafe()
     }
 
     private var lastNotifyAt = 0L

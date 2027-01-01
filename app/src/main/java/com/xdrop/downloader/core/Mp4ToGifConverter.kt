@@ -28,6 +28,7 @@ object Mp4ToGifConverter {
     private const val DEFAULT_FPS = 15.0
     private const val CODEC_TIMEOUT_US = 10_000L
     private const val MAX_IDLE_AFTER_EOS = 120
+    private const val MAX_DEMUX_BYTES = 64L * 1024L * 1024L
 
     fun convertToFile(
         inputMp4: File,
@@ -424,6 +425,9 @@ object Mp4ToGifConverter {
         outputGif: File,
         onProgress: (Int) -> Unit
     ): Int {
+        if (inputMp4.length() > MAX_DEMUX_BYTES) {
+            throw IllegalStateException("파일 너무 큼(${inputMp4.length() / (1024 * 1024)}MB)")
+        }
         val raw = inputMp4.readBytes()
         val track = SimpleMp4Demuxer.parseBytes(raw)
             ?: throw IllegalStateException("MP4 파싱 실패")

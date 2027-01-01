@@ -46,11 +46,19 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMutex = Mutex()
+    private val gifConvertSemaphore = Semaphore(1)
+    @Volatile
+    private var sharedDownloadSemaphore = Semaphore(settingsStore.settings.value.maxConcurrency.coerceIn(1, 4))
+    @Volatile
+    private var semaphoreLimit = settingsStore.settings.value.maxConcurrency.coerceIn(1, 4)
+
     private val seenTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val failedLinks = ConcurrentHashMap<String, ParsedLink>()
     private val pendingLinks = Channel<ParsedLink>(capacity = Channel.UNLIMITED)
     private val taskMap = LinkedHashMap<String, DownloadTask>()
 
+    private var evictedCompleted = 0
+    private var evictedSkipped = 0
     private var activeBatchJob: Job? = null
     private val activeResolvers = AtomicInteger(0)
     private val activeDownloads = AtomicInteger(0)
@@ -66,6 +74,22 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 _snapshot.update { it.copy(history = hist) }
             }
         }
+        // Clean up any temp GIF conversion files left over from a prior force-close
+        scope.launch {
+            runCatching {
+                appContext.cacheDir.listFiles { _, name -> name.startsWith("xdrop_gif_") }
+                    ?.forEach { runCatching { it.delete() } }
+            }
+        }
+    }
+
+    private fun currentDownloadSemaphore(): Semaphore {
+        val desired = settingsStore.settings.value.maxConcurrency.coerceIn(1, 4)
+        if (desired != semaphoreLimit && activeDownloads.get() == 0 && activeResolvers.get() == 0) {
+            semaphoreLimit = desired
+            sharedDownloadSemaphore = Semaphore(desired)
+        }
+        return sharedDownloadSemaphore
     }
 
     /**
@@ -120,7 +144,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
             }
             if (mediaToRetry.isNotEmpty()) {
                 ensureServiceStarted()
-                val semaphore = Semaphore(settingsStore.settings.value.maxConcurrency)
+                val semaphore = currentDownloadSemaphore()
                 mediaToRetry.forEach { media ->
                     scope.launch {
                         semaphore.withPermit { downloadSingleItem(media) }
@@ -148,11 +172,11 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 }
                 activeResolvers.set(0)
                 activeDownloads.set(0)
-                    emitSnapshotLocked(
-                        isRunningOverride = false,
-                        isScanningOverride = false,
-                        statusOverride = "중지됨"
-                    )
+                emitSnapshotLocked(
+                    isRunningOverride = false,
+                    isScanningOverride = false,
+                    statusOverride = "중지됨"
+                )
             }
         }
     }
@@ -173,6 +197,8 @@ class DownloadEngine private constructor(private val appContext: Context) {
                     seenTaskIds.remove(key)
                     failedLinks.remove(key)
                 }
+                evictedCompleted = 0
+                evictedSkipped = 0
                 emitSnapshotLocked()
             }
         }
@@ -190,8 +216,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
     private fun ensureProcessorRunning() {
         if (activeBatchJob?.isActive == true) return
         activeBatchJob = scope.launch {
-            val concurrency = settingsStore.settings.value.maxConcurrency.coerceIn(1, 4)
-            val downloadSemaphore = Semaphore(concurrency)
+            val downloadSemaphore = currentDownloadSemaphore()
             val childJobs = ArrayList<Job>()
 
             try {
@@ -202,16 +227,16 @@ class DownloadEngine private constructor(private val appContext: Context) {
                     }
                     childJobs.add(resolveJob)
                 }
-                // Wait for any newly added links while active child jobs run
+                // Wait for any newly added links while active child jobs run, pruning finished jobs
                 while (true) {
-                    val activeChildren = childJobs.filter { it.isActive }
+                    childJobs.removeAll { !it.isActive }
                     val more = pendingLinks.tryReceive().getOrNull()
                     if (more != null) {
                         childJobs.add(launch { processLink(more, downloadSemaphore) })
                         continue
                     }
-                    if (activeChildren.isEmpty()) break
-                    activeChildren.first().join()
+                    if (childJobs.isEmpty()) break
+                    childJobs.first().join()
                 }
             } catch (e: CancellationException) {
                 childJobs.forEach { it.cancel() }
@@ -562,12 +587,14 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
                                 val currentJob = coroutineContext[Job]
                                 val converted = try {
-                                    Mp4ToGifConverter.convertToFile(tmpMp4, tmpGif) { pct ->
-                                        if (currentJob?.isActive == false) {
-                                            throw CancellationException("취소")
+                                    gifConvertSemaphore.withPermit {
+                                        Mp4ToGifConverter.convertToFile(tmpMp4, tmpGif) { pct ->
+                                            if (currentJob?.isActive == false) {
+                                                throw CancellationException("취소")
+                                            }
+                                            val mapped = (40 + (pct * 55) / 100).coerceIn(40, 95)
+                                            updateTaskProgress(item.id, mapped, tmpMp4.length(), tmpMp4.length())
                                         }
-                                        val mapped = (40 + (pct * 55) / 100).coerceIn(40, 95)
-                                        updateTaskProgress(item.id, mapped, tmpMp4.length(), tmpMp4.length())
                                     }
                                     val ok = tmpGif.exists() && tmpGif.length() > 0L
                                     if (!ok && gifFallbackReason == null) {
@@ -775,18 +802,43 @@ class DownloadEngine private constructor(private val appContext: Context) {
         }
     }
 
+    private fun pruneOldTasksLocked() {
+        if (taskMap.size <= MAX_RETAINED_TASKS) return
+        val iterator = taskMap.entries.iterator()
+        while (taskMap.size > MAX_RETAINED_TASKS && iterator.hasNext()) {
+            val entry = iterator.next()
+            when (entry.value.status) {
+                DownloadStatus.COMPLETED -> {
+                    evictedCompleted++
+                    seenTaskIds.remove(entry.key)
+                    iterator.remove()
+                }
+                DownloadStatus.SKIPPED -> {
+                    evictedSkipped++
+                    seenTaskIds.remove(entry.key)
+                    iterator.remove()
+                }
+                else -> Unit
+            }
+        }
+    }
+
     private fun emitSnapshotLocked(
         isRunningOverride: Boolean? = null,
         isScanningOverride: Boolean? = null,
         statusOverride: String? = null,
         detailOverride: String? = null
     ) {
+        pruneOldTasksLocked()
         val allValues = taskMap.values
-        val total = allValues.size
-        var completed = 0
-        var skipped = 0
+        val total = allValues.size + evictedCompleted + evictedSkipped
+        var completed = evictedCompleted
+        var skipped = evictedSkipped
         var failed = 0
         var queued = 0
+        val skipForVisible = (allValues.size - MAX_VISIBLE_TASKS).coerceAtLeast(0)
+        val visible = ArrayList<DownloadTask>(minOf(allValues.size, MAX_VISIBLE_TASKS))
+        var idx = 0
         for (t in allValues) {
             when (t.status) {
                 DownloadStatus.COMPLETED -> completed++
@@ -795,7 +847,13 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> queued++
                 else -> Unit
             }
+            if (idx >= skipForVisible) {
+                visible.add(t)
+            }
+            idx++
         }
+        visible.reverse()
+
         val scanning = isScanningOverride ?: (activeResolvers.get() > 0)
         val running = isRunningOverride ?: (scanning || activeDownloads.get() > 0 || queued > 0)
         val defaultStatus = when {
@@ -804,10 +862,6 @@ class DownloadEngine private constructor(private val appContext: Context) {
             total > 0 -> "완료 $completed · 건너뜀 $skipped · 실패 $failed"
             else -> "대기 중"
         }
-
-        // Keep only the latest 200 items in the RecyclerView list so profiles with 1,000+ media
-        // never cause OOM or diff lag, while counters above always stay exact.
-        val visible = allValues.toList().asReversed().take(MAX_VISIBLE_TASKS)
 
         _snapshot.value = _snapshot.value.copy(
             isRunning = running,
@@ -833,6 +887,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
     companion object {
         private const val MAX_VISIBLE_TASKS = 200
+        private const val MAX_RETAINED_TASKS = 1000
 
         @Volatile
         private var instance: DownloadEngine? = null
