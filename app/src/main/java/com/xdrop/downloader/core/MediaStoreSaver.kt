@@ -176,13 +176,39 @@ class MediaStoreSaver(private val context: Context) {
                     val mime = c.getString(2).orEmpty()
                     val size = c.getLong(3)
                     val docIsDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    if (docIsDir == isDir && name.equals(targetName, ignoreCase = false)) {
+                    if (docIsDir == isDir && name.equals(targetName, ignoreCase = isDir)) {
                         return@use id to size
                     }
                 }
                 null
             }
         }.getOrNull()
+    }
+
+    private fun ensureSafDirectory(treeUri: Uri, subSegments: List<String>): Uri {
+        val resolver = context.contentResolver
+        return synchronized(safDirLock) {
+            var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            var currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
+
+            for (segment in subSegments) {
+                val existingDirId = findChildDoc(treeUri, currentDocId, segment, isDir = true)?.first
+                if (existingDirId != null) {
+                    currentDocId = existingDirId
+                    currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existingDirId)
+                } else {
+                    val createdDirUri = DocumentsContract.createDocument(
+                        resolver,
+                        currentDirUri,
+                        DocumentsContract.Document.MIME_TYPE_DIR,
+                        segment
+                    ) ?: throw IllegalStateException("폴더를 만들 수 없습니다: $segment")
+                    currentDocId = DocumentsContract.getDocumentId(createdDirUri)
+                    currentDirUri = createdDirUri
+                }
+            }
+            currentDirUri
+        }
     }
 
     private fun saveViaSaf(
@@ -194,25 +220,7 @@ class MediaStoreSaver(private val context: Context) {
         onProgress: (Long, Long) -> Unit
     ): SavedResult {
         val resolver = context.contentResolver
-        var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        var currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
-
-        for (segment in subSegments) {
-            val existingDirId = findChildDoc(treeUri, currentDocId, segment, isDir = true)?.first
-            if (existingDirId != null) {
-                currentDocId = existingDirId
-                currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existingDirId)
-            } else {
-                val createdDirUri = DocumentsContract.createDocument(
-                    resolver,
-                    currentDirUri,
-                    DocumentsContract.Document.MIME_TYPE_DIR,
-                    segment
-                ) ?: throw IllegalStateException("폴더를 만들 수 없습니다: $segment")
-                currentDocId = DocumentsContract.getDocumentId(createdDirUri)
-                currentDirUri = createdDirUri
-            }
-        }
+        val currentDirUri = ensureSafDirectory(treeUri, subSegments)
 
         val createdUri = DocumentsContract.createDocument(
             resolver,
@@ -394,6 +402,8 @@ class MediaStoreSaver(private val context: Context) {
     }
 
     companion object {
+        private val safDirLock = Any()
+
         private val ALLOWED_ROOTS = mapOf(
             "download" to "Download",
             "downloads" to "Download",
