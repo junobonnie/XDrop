@@ -161,6 +161,7 @@ object XGraphQlParser {
             val type = m.optString("type", "").lowercase()
             val mediaId = m.optString("id_str", "${statusId}_${i + 1}")
             val indexSuffix = i + 1
+            val uploadedAtMs = MediaStoreSaver.computeMediaTimestampMs(0L, statusId, i)
             val origInfo = m.optJSONObject("original_info")
             val origW = origInfo?.optInt("width", 0) ?: 0
             val origH = origInfo?.optInt("height", 0) ?: 0
@@ -195,7 +196,8 @@ object XGraphQlParser {
                             width = origW,
                             height = origH,
                             thumbnailUrl = origUrl,
-                            caption = caption
+                            caption = caption,
+                            uploadedAtMs = uploadedAtMs
                         )
                     )
                 }
@@ -226,7 +228,8 @@ object XGraphQlParser {
                                     height = it.height,
                                     codec = it.codec
                                 )
-                            }
+                            },
+                            uploadedAtMs = uploadedAtMs
                         )
                     )
                 }
@@ -246,7 +249,8 @@ object XGraphQlParser {
                             width = origW,
                             height = origH,
                             thumbnailUrl = m.optString("media_url_https").ifBlank { null },
-                            caption = caption
+                            caption = caption,
+                            uploadedAtMs = uploadedAtMs
                         )
                     )
                 }

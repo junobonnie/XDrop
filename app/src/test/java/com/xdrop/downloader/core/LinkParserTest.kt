@@ -643,6 +643,32 @@ class LinkParserTest {
     }
 
     @Test
+    fun computesUploadTimestampsInOrder() {
+        val olderId = "2137000000000000000"
+        val newerId = "2138000000000000000"
+        val nowMs = 2_000_000_000_000L
+
+        val olderMs = MediaStoreSaver.snowflakeTimestampMs(olderId)
+        val newerMs = MediaStoreSaver.snowflakeTimestampMs(newerId)
+        assertTrue(olderMs >= MediaStoreSaver.TWITTER_EPOCH_MS)
+        assertTrue(newerMs > olderMs)
+
+        // Multi-media attachments stay ordered 1 -> 2 -> 3 in newest-first Gallery view
+        val first = MediaStoreSaver.computeMediaTimestampMs(0L, newerId, mediaIndex = 0, nowMs = nowMs)
+        val second = MediaStoreSaver.computeMediaTimestampMs(0L, newerId, mediaIndex = 1, nowMs = nowMs)
+        val third = MediaStoreSaver.computeMediaTimestampMs(0L, newerId, mediaIndex = 2, nowMs = nowMs)
+        assertTrue(first > second && second > third)
+        assertEquals(1000L, first - second)
+
+        // Explicit unix timestamp overrides Snowflake ID
+        val explicit = MediaStoreSaver.computeMediaTimestampMs(1_700_000_000L, newerId, mediaIndex = 1, nowMs = nowMs)
+        assertEquals(1_699_999_999_000L, explicit)
+
+        // Invalid / direct ID returns 0L
+        assertEquals(0L, MediaStoreSaver.computeMediaTimestampMs(0L, "direct_123", mediaIndex = 0, nowMs = nowMs))
+    }
+
+    @Test
     fun parsesMinimalAvcMp4AndConvertsToAnnexB() {
         fun box(type: String, payload: ByteArray): ByteArray {
             val out = java.io.ByteArrayOutputStream()

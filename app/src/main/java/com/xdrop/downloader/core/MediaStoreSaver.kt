@@ -234,17 +234,25 @@ class MediaStoreSaver(private val context: Context) {
                 copyWithProgress(inputStream, out, totalBytes, onProgress)
             } ?: throw IllegalStateException("파일 쓰기 실패")
 
+            val uploadTimeMs = resolveUploadTimeMs(item)
+
             // Trigger media scan best-effort for both primary and SD card volumes so Gallery refreshes immediately
             val docId = runCatching { DocumentsContract.getDocumentId(createdUri) }.getOrNull()
             if (docId != null) {
                 resolveAbsPathFromDocId(docId)?.let { absPath ->
+                    if (uploadTimeMs > 0L) {
+                        runCatching { File(absPath).setLastModified(uploadTimeMs) }
+                    }
                     runCatching {
                         MediaScannerConnection.scanFile(
                             context,
                             arrayOf(absPath),
-                            arrayOf(item.mimeType),
-                            null
-                        )
+                            arrayOf(item.mimeType)
+                        ) { _, scannedUri ->
+                            if (scannedUri != null && uploadTimeMs > 0L) {
+                                applyMediaStoreTimestampsBestEffort(scannedUri, uploadTimeMs, includeDateTaken = true)
+                            }
+                        }
                     }
                 }
             }
@@ -252,6 +260,35 @@ class MediaStoreSaver(private val context: Context) {
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, createdUri) }
             throw e
+        }
+    }
+
+    private fun applyMediaStoreTimestampsBestEffort(
+        uri: Uri,
+        uploadTimeMs: Long,
+        includeDateTaken: Boolean
+    ) {
+        if (uploadTimeMs <= 0L) return
+        val sec = uploadTimeMs / 1000L
+        val ok = if (includeDateTaken && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, uploadTimeMs)
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, sec)
+                }
+                context.contentResolver.update(uri, cv, null, null)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!ok) {
+            runCatching {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, sec)
+                }
+                context.contentResolver.update(uri, cv, null, null)
+            }
         }
     }
 
@@ -286,12 +323,20 @@ class MediaStoreSaver(private val context: Context) {
     ): SavedResult {
         val resolver = context.contentResolver
         val collection = collectionFor(item, relPath)
+        val uploadTimeMs = resolveUploadTimeMs(item)
+        val includeDateTaken = supportsDateTaken(relPath)
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, item.fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, "$relPath/")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (uploadTimeMs > 0L) {
+                if (includeDateTaken) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, uploadTimeMs)
+                }
+                put(MediaStore.MediaColumns.DATE_MODIFIED, uploadTimeMs / 1000L)
+            }
         }
 
         val uri = resolver.insert(collection, values)
@@ -304,8 +349,31 @@ class MediaStoreSaver(private val context: Context) {
 
             val doneValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
+                if (uploadTimeMs > 0L) {
+                    if (includeDateTaken) {
+                        put(MediaStore.MediaColumns.DATE_TAKEN, uploadTimeMs)
+                    }
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, uploadTimeMs / 1000L)
+                }
             }
-            resolver.update(uri, doneValues, null, null)
+            val updated = runCatching { resolver.update(uri, doneValues, null, null) }.isSuccess
+            if (!updated) {
+                resolver.update(
+                    uri,
+                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                    null,
+                    null
+                )
+            }
+            if (uploadTimeMs > 0L) {
+                // Keep filesystem mtime aligned with MediaStore DATE_MODIFIED where permitted
+                @Suppress("DEPRECATION")
+                val targetFile = File(File(Environment.getExternalStorageDirectory(), relPath), item.fileName)
+                runCatching {
+                    if (targetFile.exists()) targetFile.setLastModified(uploadTimeMs)
+                }
+                applyMediaStoreTimestampsBestEffort(uri, uploadTimeMs, includeDateTaken)
+            }
             return SavedResult(uri, written, skippedDuplicate = false)
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
@@ -323,17 +391,24 @@ class MediaStoreSaver(private val context: Context) {
     ): SavedResult {
         val target = legacyFileFor(item, relPath)
         target.parentFile?.mkdirs()
+        val uploadTimeMs = resolveUploadTimeMs(item)
         val written: Long
         try {
             FileOutputStream(target).use { out ->
                 written = copyWithProgress(inputStream, out, totalBytes, onProgress)
             }
+            if (uploadTimeMs > 0L) {
+                runCatching { target.setLastModified(uploadTimeMs) }
+            }
             MediaScannerConnection.scanFile(
                 context,
                 arrayOf(target.absolutePath),
-                arrayOf(item.mimeType),
-                null
-            )
+                arrayOf(item.mimeType)
+            ) { _, scannedUri ->
+                if (scannedUri != null && uploadTimeMs > 0L) {
+                    applyMediaStoreTimestampsBestEffort(scannedUri, uploadTimeMs, includeDateTaken = true)
+                }
+            }
             return SavedResult(Uri.fromFile(target), written, skippedDuplicate = false)
         } catch (e: Exception) {
             runCatching { target.delete() }
@@ -403,6 +478,50 @@ class MediaStoreSaver(private val context: Context) {
 
     companion object {
         private val safDirLock = Any()
+        const val TWITTER_EPOCH_MS = 1288834974657L
+
+        fun snowflakeTimestampMs(statusId: String?): Long {
+            val id = statusId?.toLongOrNull() ?: return 0L
+            if (id <= 0L) return 0L
+            val ms = (id ushr 22) + TWITTER_EPOCH_MS
+            return if (ms >= TWITTER_EPOCH_MS) ms else 0L
+        }
+
+        /**
+         * Computes a stable upload timestamp so Gallery and file managers display media in X upload
+         * order even when concurrent downloads finish out of order.
+         *
+         * Attachments in the same post are offset by `-mediaIndex` seconds so newest-first views
+         * (e.g. Samsung Gallery default) show post attachments as 1 → 2 → 3 → 4 left-to-right.
+         */
+        fun computeMediaTimestampMs(
+            explicitUnixSeconds: Long,
+            statusId: String?,
+            mediaIndex: Int,
+            nowMs: Long = System.currentTimeMillis()
+        ): Long {
+            val baseMs = if (explicitUnixSeconds > 0L) {
+                explicitUnixSeconds * 1000L
+            } else {
+                snowflakeTimestampMs(statusId)
+            }
+            if (baseMs < TWITTER_EPOCH_MS) return 0L
+            val offsetMs = mediaIndex.coerceAtLeast(0) * 1000L
+            return (baseMs - offsetMs).coerceIn(TWITTER_EPOCH_MS, nowMs)
+        }
+
+        fun resolveUploadTimeMs(item: MediaItem, nowMs: Long = System.currentTimeMillis()): Long {
+            if (item.uploadedAtMs >= TWITTER_EPOCH_MS) {
+                return item.uploadedAtMs.coerceAtMost(nowMs)
+            }
+            val fromId = snowflakeTimestampMs(item.statusId)
+            return if (fromId >= TWITTER_EPOCH_MS) fromId.coerceAtMost(nowMs) else 0L
+        }
+
+        private fun supportsDateTaken(relPath: String): Boolean {
+            val top = relPath.substringBefore('/').lowercase()
+            return top == "pictures" || top == "movies" || top == "dcim"
+        }
 
         private val ALLOWED_ROOTS = mapOf(
             "download" to "Download",

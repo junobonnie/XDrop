@@ -53,7 +53,8 @@ data class MediaItem(
     val thumbnailUrl: String? = null,
     val caption: String = "",
     val fromUserLink: Boolean = false,
-    val videoVariants: List<VideoVariantOption> = emptyList()
+    val videoVariants: List<VideoVariantOption> = emptyList(),
+    val uploadedAtMs: Long = 0L
 ) {
     val qualityLabel: String
         get() = when {

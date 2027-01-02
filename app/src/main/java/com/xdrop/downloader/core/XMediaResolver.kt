@@ -343,6 +343,7 @@ class XMediaResolver(
             .takeIf { it.isNotBlank() }
             ?: "https://x.com/$username/status/$statusId"
         val caption = statusObj.optString("text", "").take(120)
+        val createdSec = statusObj.optLong("created_timestamp", 0L)
 
         val mediaObj = statusObj.optJSONObject("media") ?: return emptyList()
         val all = mediaObj.optJSONArray("all") ?: run {
@@ -358,6 +359,7 @@ class XMediaResolver(
             val type = m.optString("type", "").lowercase()
             val mediaId = m.optString("id", "${statusId}_${i + 1}")
             val indexSuffix = i + 1
+            val uploadedAtMs = MediaStoreSaver.computeMediaTimestampMs(createdSec, statusId, i)
 
             when (type) {
                 "photo", "image" -> {
@@ -388,7 +390,8 @@ class XMediaResolver(
                             width = m.optInt("width", 0),
                             height = m.optInt("height", 0),
                             thumbnailUrl = origUrl,
-                            caption = caption
+                            caption = caption,
+                            uploadedAtMs = uploadedAtMs
                         )
                     )
                 }
@@ -420,7 +423,8 @@ class XMediaResolver(
                                     height = it.height,
                                     codec = it.codec
                                 )
-                            }
+                            },
+                            uploadedAtMs = uploadedAtMs
                         )
                     )
                 }
@@ -442,7 +446,8 @@ class XMediaResolver(
                             width = m.optInt("width", 0),
                             height = m.optInt("height", 0),
                             thumbnailUrl = m.optString("thumbnail_url").ifBlank { null },
-                            caption = caption
+                            caption = caption,
+                            uploadedAtMs = uploadedAtMs
                         )
                     )
                 }
