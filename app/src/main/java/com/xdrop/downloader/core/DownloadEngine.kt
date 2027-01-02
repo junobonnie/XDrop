@@ -456,29 +456,40 @@ class DownloadEngine private constructor(private val appContext: Context) {
         items: List<MediaItem>,
         downloadSemaphore: Semaphore
     ) {
-        val added = ArrayList<MediaItem>()
+        val grouped = groupForOrderedSave(items)
+        val addedGroups = ArrayList<List<MediaItem>>()
         stateMutex.withLock {
-            for (item in items) {
-                if (seenTaskIds.add(item.id)) {
-                    taskMap[item.id] = DownloadTask(
-                        id = item.id,
-                        media = item,
-                        status = DownloadStatus.QUEUED
-                    )
-                    added.add(item)
+            for (group in grouped) {
+                val groupAdded = ArrayList<MediaItem>()
+                for (item in group) {
+                    if (seenTaskIds.add(item.id)) {
+                        taskMap[item.id] = DownloadTask(
+                            id = item.id,
+                            media = item,
+                            status = DownloadStatus.QUEUED
+                        )
+                        groupAdded.add(item)
+                    }
+                }
+                if (groupAdded.isNotEmpty()) {
+                    addedGroups.add(groupAdded)
                 }
             }
-            if (added.isNotEmpty()) {
+            if (addedGroups.isNotEmpty()) {
                 emitSnapshotLocked(isRunningOverride = true)
             }
         }
 
-        // Launch downloads concurrently as children of the caller job so cancelAll() stops them immediately
+        // Launch downloads concurrently across distinct posts as children of the caller job so
+        // cancelAll() stops them immediately. Within a multi-media post, save sequentially from
+        // last attachment to first so _ID/DATE_ADDED/DATE_TAKEN/DATE_MODIFIED all stay 1->2->3->4.
         coroutineScope {
-            val jobs = added.map { item ->
+            val jobs = addedGroups.map { group ->
                 launch {
                     downloadSemaphore.withPermit {
-                        downloadSingleItem(item)
+                        for (item in group) {
+                            downloadSingleItem(item)
+                        }
                     }
                 }
             }
@@ -952,6 +963,24 @@ class DownloadEngine private constructor(private val appContext: Context) {
     companion object {
         private const val MAX_VISIBLE_TASKS = 200
         private const val MAX_RETAINED_TASKS = 1000
+
+        /**
+         * Groups media items sharing the same non-blank `statusId` (preserving post order) and
+         * reverses each multi-media group so the last attachment is saved first and attachment #1
+         * is saved last (receiving the newest `_ID`, `DATE_ADDED`, `DATE_TAKEN`, and `DATE_MODIFIED`).
+         */
+        internal fun groupForOrderedSave(items: List<MediaItem>): List<List<MediaItem>> {
+            val grouped = LinkedHashMap<String, MutableList<MediaItem>>()
+            var uniqueIdx = 0
+            for (item in items) {
+                val key = item.statusId?.takeIf { it.isNotBlank() }?.let { "s:$it" }
+                    ?: "u:${uniqueIdx++}"
+                grouped.getOrPut(key) { ArrayList() }.add(item)
+            }
+            return grouped.values.map { list ->
+                if (list.size > 1) list.asReversed() else list
+            }
+        }
 
         @Volatile
         private var instance: DownloadEngine? = null

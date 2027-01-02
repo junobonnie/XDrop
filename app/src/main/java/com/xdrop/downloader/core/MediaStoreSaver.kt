@@ -339,7 +339,13 @@ class MediaStoreSaver(private val context: Context) {
             }
         }
 
-        val uri = resolver.insert(collection, values)
+        val uri = runCatching { resolver.insert(collection, values) }.getOrNull()
+            ?: if (includeDateTaken) {
+                values.remove(MediaStore.MediaColumns.DATE_TAKEN)
+                runCatching { resolver.insert(collection, values) }.getOrNull()
+            } else {
+                null
+            }
             ?: throw IllegalStateException("파일 생성 실패")
 
         try {
@@ -520,7 +526,7 @@ class MediaStoreSaver(private val context: Context) {
 
         private fun supportsDateTaken(relPath: String): Boolean {
             val top = relPath.substringBefore('/').lowercase()
-            return top == "pictures" || top == "movies" || top == "dcim"
+            return top == "pictures" || top == "movies" || top == "dcim" || top == "download"
         }
 
         private val ALLOWED_ROOTS = mapOf(

@@ -669,6 +669,32 @@ class LinkParserTest {
     }
 
     @Test
+    fun groupsMultiMediaPostsInReverseOrderForSave() {
+        fun item(id: String, statusId: String?) = com.xdrop.downloader.data.MediaItem(
+            id = id,
+            url = "https://pbs.twimg.com/media/$id.jpg?name=orig",
+            kind = MediaKind.IMAGE,
+            fileName = "$id.jpg",
+            mimeType = "image/jpeg",
+            username = "sample_user",
+            statusId = statusId,
+            sourceUrl = "https://x.com/sample_user"
+        )
+
+        val p1 = listOf(item("p1_1", "100"), item("p1_2", "100"), item("p1_3", "100"), item("p1_4", "100"))
+        val p2 = listOf(item("p2_1", "200"))
+        val direct = listOf(item("d1", null), item("d2", null))
+
+        val grouped = DownloadEngine.groupForOrderedSave(p1 + p2 + direct)
+        assertEquals(4, grouped.size)
+        // Multi-media post saved 4 -> 3 -> 2 -> 1 so attachment #1 gets newest DATE_ADDED/_ID
+        assertEquals(listOf("p1_4", "p1_3", "p1_2", "p1_1"), grouped[0].map { it.id })
+        assertEquals(listOf("p2_1"), grouped[1].map { it.id })
+        assertEquals(listOf("d1"), grouped[2].map { it.id })
+        assertEquals(listOf("d2"), grouped[3].map { it.id })
+    }
+
+    @Test
     fun parsesMinimalAvcMp4AndConvertsToAnnexB() {
         fun box(type: String, payload: ByteArray): ByteArray {
             val out = java.io.ByteArrayOutputStream()
