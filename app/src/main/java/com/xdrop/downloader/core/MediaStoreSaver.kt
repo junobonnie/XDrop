@@ -7,6 +7,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.xdrop.downloader.data.MediaItem
@@ -34,6 +35,11 @@ class MediaStoreSaver(private val context: Context) {
         val coverIsVideo: Boolean = false
     )
 
+    private data class SafTarget(
+        val treeUri: Uri,
+        val subSegments: List<String>
+    )
+
     fun relativeFolder(item: MediaItem, settings: UserSettings): String {
         val isImageFile = item.mimeType.startsWith("image/") || item.kind == MediaKind.IMAGE
         return computeRelativeFolder(
@@ -49,13 +55,12 @@ class MediaStoreSaver(private val context: Context) {
     }
 
     fun findExistingUri(item: MediaItem, settings: UserSettings): Uri? {
-        // Check SAF custom folder first if configured
-        val safUri = activeSafTreeUri(item, settings)
-        if (safUri != null) {
-            val subFolder = userSubFolderIfNeeded(item, settings)
-            val existingSaf = runCatching { findSafFileUri(safUri, subFolder, item.fileName) }.getOrNull()
-            if (existingSaf != null) return existingSaf
-            return null
+        // Check SAF folder (internal or SD card) first if configured
+        val safTarget = activeSafTarget(item, settings)
+        if (safTarget != null) {
+            return runCatching {
+                findSafFileUri(safTarget.treeUri, safTarget.subSegments, item.fileName)
+            }.getOrNull()
         }
 
         val relPath = relativeFolder(item, settings)
@@ -85,12 +90,9 @@ class MediaStoreSaver(private val context: Context) {
         totalBytes: Long,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): SavedResult {
-        val safUri = activeSafTreeUri(item, settings)
-        if (safUri != null) {
-            val safResult = runCatching {
-                saveViaSaf(safUri, item, settings, inputStream, totalBytes, onProgress)
-            }.getOrNull()
-            if (safResult != null) return safResult
+        val safTarget = activeSafTarget(item, settings)
+        if (safTarget != null) {
+            return saveViaSaf(safTarget.treeUri, safTarget.subSegments, item, inputStream, totalBytes, onProgress)
         }
 
         val relPath = relativeFolder(item, settings)
@@ -101,21 +103,36 @@ class MediaStoreSaver(private val context: Context) {
         }
     }
 
-    private fun activeSafTreeUri(item: MediaItem, settings: UserSettings): Uri? {
+    private fun hasPersistedWritePermission(uri: Uri): Boolean {
+        return context.contentResolver.persistedUriPermissions.any {
+            it.uri == uri && it.isWritePermission
+        }
+    }
+
+    private fun activeSafTarget(item: MediaItem, settings: UserSettings): SafTarget? {
+        val isImageFile = item.mimeType.startsWith("image/") || item.kind == MediaKind.IMAGE
         if (item.fromUserLink) {
-            val isImageFile = item.mimeType.startsWith("image/") || item.kind == MediaKind.IMAGE
+            val userUriRaw = (if (isImageFile) settings.userPhotoFolderUri else settings.userVideoFolderUri).trim()
             val userTemplate = if (isImageFile) settings.userPhotoFolderPath else settings.userVideoFolderPath
-            if (userTemplate.isNotBlank()) return null
+            if (userUriRaw.isNotBlank()) {
+                val uri = runCatching { Uri.parse(userUriRaw) }.getOrNull()
+                if (uri != null && hasPersistedWritePermission(uri)) {
+                    val treeLabel = formatTreeUriLabel(uri)
+                    val segments = resolveSafSubSegments(treeLabel, userTemplate, item.username)
+                    return SafTarget(uri, segments)
+                }
+            }
+            if (userTemplate.isNotBlank()) {
+                return null
+            }
         }
         if (settings.saveTargetMode != SaveTargetMode.FOLDER) return null
         val raw = settings.customFolderUri.trim()
         if (raw.isBlank()) return null
         val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
-        // Confirm persisted permission still exists
-        val hasPerm = context.contentResolver.persistedUriPermissions.any {
-            it.uri == uri && it.isWritePermission
-        }
-        return if (hasPerm) uri else null
+        if (!hasPersistedWritePermission(uri)) return null
+        val subFolder = userSubFolderIfNeeded(item, settings)
+        return SafTarget(uri, listOfNotNull(subFolder))
     }
 
     private fun userSubFolderIfNeeded(item: MediaItem, settings: UserSettings): String? {
@@ -128,14 +145,12 @@ class MediaStoreSaver(private val context: Context) {
         }
     }
 
-    private fun findSafFileUri(treeUri: Uri, subFolder: String?, displayName: String): Uri? {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val targetDirDocId = if (subFolder != null) {
-            findChildDoc(treeUri, rootDocId, subFolder, isDir = true)?.first ?: return null
-        } else {
-            rootDocId
+    private fun findSafFileUri(treeUri: Uri, subSegments: List<String>, displayName: String): Uri? {
+        var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        for (segment in subSegments) {
+            currentDocId = findChildDoc(treeUri, currentDocId, segment, isDir = true)?.first ?: return null
         }
-        val (docId, size) = findChildDoc(treeUri, targetDirDocId, displayName, isDir = false) ?: return null
+        val (docId, size) = findChildDoc(treeUri, currentDocId, displayName, isDir = false) ?: return null
         if (size <= 0L) return null
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
     }
@@ -172,36 +187,36 @@ class MediaStoreSaver(private val context: Context) {
 
     private fun saveViaSaf(
         treeUri: Uri,
+        subSegments: List<String>,
         item: MediaItem,
-        settings: UserSettings,
         inputStream: InputStream,
         totalBytes: Long,
         onProgress: (Long, Long) -> Unit
     ): SavedResult {
         val resolver = context.contentResolver
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val subFolder = userSubFolderIfNeeded(item, settings)
+        var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        var currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
 
-        val dirDocUri = if (subFolder != null) {
-            val existingDirId = findChildDoc(treeUri, rootDocId, subFolder, isDir = true)?.first
+        for (segment in subSegments) {
+            val existingDirId = findChildDoc(treeUri, currentDocId, segment, isDir = true)?.first
             if (existingDirId != null) {
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, existingDirId)
+                currentDocId = existingDirId
+                currentDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existingDirId)
             } else {
-                val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
-                DocumentsContract.createDocument(
+                val createdDirUri = DocumentsContract.createDocument(
                     resolver,
-                    rootUri,
+                    currentDirUri,
                     DocumentsContract.Document.MIME_TYPE_DIR,
-                    subFolder
-                ) ?: throw IllegalStateException("폴더를 만들 수 없습니다.")
+                    segment
+                ) ?: throw IllegalStateException("폴더를 만들 수 없습니다: $segment")
+                currentDocId = DocumentsContract.getDocumentId(createdDirUri)
+                currentDirUri = createdDirUri
             }
-        } else {
-            DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
         }
 
         val createdUri = DocumentsContract.createDocument(
             resolver,
-            dirDocUri,
+            currentDirUri,
             item.mimeType,
             item.fileName
         ) ?: throw IllegalStateException("파일을 만들 수 없습니다.")
@@ -211,19 +226,18 @@ class MediaStoreSaver(private val context: Context) {
                 copyWithProgress(inputStream, out, totalBytes, onProgress)
             } ?: throw IllegalStateException("파일 쓰기 실패")
 
-            // Trigger media scan best-effort for primary storage paths so Gallery refreshes immediately
+            // Trigger media scan best-effort for both primary and SD card volumes so Gallery refreshes immediately
             val docId = runCatching { DocumentsContract.getDocumentId(createdUri) }.getOrNull()
-            if (docId != null && docId.startsWith("primary:")) {
-                val relFile = docId.removePrefix("primary:")
-                @Suppress("DEPRECATION")
-                val absPath = File(Environment.getExternalStorageDirectory(), relFile).absolutePath
-                runCatching {
-                    MediaScannerConnection.scanFile(
-                        context,
-                        arrayOf(absPath),
-                        arrayOf(item.mimeType),
-                        null
-                    )
+            if (docId != null) {
+                resolveAbsPathFromDocId(docId)?.let { absPath ->
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(absPath),
+                            arrayOf(item.mimeType),
+                            null
+                        )
+                    }
                 }
             }
             return SavedResult(createdUri, written, skippedDuplicate = false)
@@ -231,6 +245,28 @@ class MediaStoreSaver(private val context: Context) {
             runCatching { DocumentsContract.deleteDocument(resolver, createdUri) }
             throw e
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveAbsPathFromDocId(docId: String): String? {
+        val parts = docId.split(':', limit = 2)
+        if (parts.size != 2) return null
+        val volId = parts[0]
+        val relFile = parts[1].trimStart('/')
+        if (volId.equals("primary", ignoreCase = true)) {
+            return File(Environment.getExternalStorageDirectory(), relFile).absolutePath
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val sm = context.getSystemService(StorageManager::class.java)
+            val volDir = sm?.storageVolumes?.firstOrNull {
+                it.uuid.equals(volId, ignoreCase = true)
+            }?.directory
+            if (volDir != null) {
+                return File(volDir, relFile).absolutePath
+            }
+        }
+        val legacyDir = File("/storage/$volId")
+        return if (legacyDir.exists()) File(legacyDir, relFile).absolutePath else null
     }
 
     private fun saveViaMediaStoreQ(
@@ -387,6 +423,53 @@ class MediaStoreSaver(private val context: Context) {
             }
             val replaced = template.replace(USER_TAG_REGEX, safeUser)
             return normalizeRelativeFolderPath(replaced, isImage)
+        }
+
+        /**
+         * Normalizes a SAF template path (including external SD card labels like `SD/XDrop/<@user>`)
+         * without prepending `Download/` or swapping `Pictures/` and `Movies/`.
+         */
+        fun normalizeSafTemplatePath(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return ""
+            val withSentinel = trimmed.replace(USER_TAG_REGEX, USER_TAG_SENTINEL)
+            val segments = withSentinel
+                .replace('\\', '/')
+                .split('/')
+                .map { sanitizeFolder(it) }
+                .filter { it.isNotBlank() }
+            if (segments.isEmpty()) return ""
+            return segments.joinToString("/").replace(USER_TAG_SENTINEL, USER_TAG)
+        }
+
+        /**
+         * Computes the ordered subfolder segments to walk/create inside a SAF tree root.
+         */
+        fun resolveSafSubSegments(
+            treeRootLabel: String,
+            template: String,
+            username: String
+        ): List<String> {
+            val normTemplate = normalizeSafTemplatePath(template)
+            if (normTemplate.isBlank()) return emptyList()
+            val normRoot = normalizeSafTemplatePath(treeRootLabel)
+            val relative = when {
+                normRoot.isNotBlank() && normTemplate.equals(normRoot, ignoreCase = true) -> ""
+                normRoot.isNotBlank() && normTemplate.startsWith("$normRoot/", ignoreCase = true) ->
+                    normTemplate.substring(normRoot.length + 1)
+                else -> ""
+            }
+            if (relative.isBlank()) return emptyList()
+            val safeUser = if (username.isNotBlank() && username != "direct") {
+                sanitizeFolder(username)
+            } else {
+                ""
+            }
+            return relative
+                .replace(USER_TAG_REGEX, safeUser)
+                .split('/')
+                .map { sanitizeFolder(it) }
+                .filter { it.isNotBlank() }
         }
 
         fun computeRelativeFolder(

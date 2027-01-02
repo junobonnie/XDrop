@@ -607,6 +607,42 @@ class LinkParserTest {
     }
 
     @Test
+    fun resolvesSafSubSegmentsForSdCardAndNestedPaths() {
+        assertEquals(
+            "SD/XDrop/<@user>",
+            MediaStoreSaver.normalizeSafTemplatePath("SD/XDrop/<@USER>")
+        )
+        assertEquals(
+            "SD/a/b/<@user>/vid",
+            MediaStoreSaver.normalizeSafTemplatePath("SD\\a\\b\\<@user>\\vid")
+        )
+        assertEquals(
+            listOf("sample_user"),
+            MediaStoreSaver.resolveSafSubSegments("SD/XDrop", "SD/XDrop/<@user>", "sample_user")
+        )
+        assertEquals(
+            listOf("sample_user", "img"),
+            MediaStoreSaver.resolveSafSubSegments("SD/XDrop", "SD/XDrop/<@user>/img", "sample_user")
+        )
+        assertEquals(
+            emptyList<String>(),
+            MediaStoreSaver.resolveSafSubSegments("SD/XDrop", "SD/XDrop", "sample_user")
+        )
+        assertEquals(
+            listOf("MyMedia", "sample_user"),
+            MediaStoreSaver.resolveSafSubSegments("SD", "SD/MyMedia/<@user>", "sample_user")
+        )
+        assertEquals(
+            emptyList<String>(),
+            MediaStoreSaver.resolveSafSubSegments("SD/XDrop", "SD/XDrop/<@user>", "")
+        )
+        assertEquals(
+            emptyList<String>(),
+            MediaStoreSaver.resolveSafSubSegments("SD/XDrop", "DCIM/<@user>", "sample_user")
+        )
+    }
+
+    @Test
     fun parsesMinimalAvcMp4AndConvertsToAnnexB() {
         fun box(type: String, payload: ByteArray): ByteArray {
             val out = java.io.ByteArrayOutputStream()

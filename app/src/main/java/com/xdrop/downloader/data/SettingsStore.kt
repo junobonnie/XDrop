@@ -60,7 +60,9 @@ class SettingsStore(context: Context) {
             customFolderUri = if (migratedFromAlbum) "" else prefs.getString(KEY_CUSTOM_FOLDER_URI, "").orEmpty(),
             customFolderPath = resolvedPath,
             userPhotoFolderPath = prefs.getString(KEY_USER_PHOTO_PATH, "").orEmpty(),
-            userVideoFolderPath = prefs.getString(KEY_USER_VIDEO_PATH, "").orEmpty()
+            userVideoFolderPath = prefs.getString(KEY_USER_VIDEO_PATH, "").orEmpty(),
+            userPhotoFolderUri = prefs.getString(KEY_USER_PHOTO_URI, "").orEmpty(),
+            userVideoFolderUri = prefs.getString(KEY_USER_VIDEO_URI, "").orEmpty()
         )
     }
 
@@ -84,6 +86,8 @@ class SettingsStore(context: Context) {
             .putString(KEY_CUSTOM_FOLDER_PATH, next.customFolderPath)
             .putString(KEY_USER_PHOTO_PATH, next.userPhotoFolderPath)
             .putString(KEY_USER_VIDEO_PATH, next.userVideoFolderPath)
+            .putString(KEY_USER_PHOTO_URI, next.userPhotoFolderUri)
+            .putString(KEY_USER_VIDEO_URI, next.userVideoFolderUri)
             .apply()
         _settings.value = next
     }
@@ -204,6 +208,8 @@ class SettingsStore(context: Context) {
         private const val KEY_CUSTOM_FOLDER_PATH = "custom_folder_path"
         private const val KEY_USER_PHOTO_PATH = "user_photo_folder_path"
         private const val KEY_USER_VIDEO_PATH = "user_video_folder_path"
+        private const val KEY_USER_PHOTO_URI = "user_photo_folder_uri"
+        private const val KEY_USER_VIDEO_URI = "user_video_folder_uri"
         private const val KEY_HISTORY = "history_json"
         private const val MAX_HISTORY = 300
         private const val HISTORY_SAVE_DEBOUNCE_MS = 1500L

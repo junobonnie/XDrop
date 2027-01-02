@@ -126,7 +126,9 @@ data class UserSettings(
     val customFolderPath: String = "Download/XDrop",
     /** Blank means default routing (Pictures·Movies/XDrop or general folder mode). Supports <@user>. */
     val userPhotoFolderPath: String = "",
-    val userVideoFolderPath: String = ""
+    val userVideoFolderPath: String = "",
+    val userPhotoFolderUri: String = "",
+    val userVideoFolderUri: String = ""
 )
 
 data class EngineSnapshot(
