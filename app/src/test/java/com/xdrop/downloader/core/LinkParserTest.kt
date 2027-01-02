@@ -556,6 +556,57 @@ class LinkParserTest {
     }
 
     @Test
+    fun parsesAndComparesGitHubReleases() {
+        assertTrue(UpdateChecker.isNewerVersion("v1.0.3", "1.0.2"))
+        assertTrue(UpdateChecker.isNewerVersion("1.1.0", "1.0.9"))
+        assertTrue(UpdateChecker.isNewerVersion("2.0", "1.9.9"))
+        assertEquals(false, UpdateChecker.isNewerVersion("v1.0.2", "1.0.2"))
+        assertEquals(false, UpdateChecker.isNewerVersion("v1.0.1", "1.0.2"))
+        assertEquals(false, UpdateChecker.isNewerVersion("v1.0.2-beta1", "1.0.2"))
+
+        assertEquals(
+            "v1.0.2",
+            UpdateChecker.extractTagFromReleaseUrl("https://github.com/junobonnie/XDrop/releases/tag/v1.0.2")
+        )
+        assertEquals(
+            null,
+            UpdateChecker.extractTagFromReleaseUrl("https://github.com/junobonnie/XDrop/releases")
+        )
+
+        val json = """
+            {
+              "tag_name": "v1.0.3",
+              "html_url": "https://github.com/junobonnie/XDrop/releases/tag/v1.0.3",
+              "draft": false,
+              "prerelease": false,
+              "body": "Bug fixes",
+              "assets": [
+                {
+                  "name": "notes.txt",
+                  "browser_download_url": "https://example.com/notes.txt"
+                },
+                {
+                  "name": "XDrop-v1.0.3.apk",
+                  "browser_download_url": "https://github.com/junobonnie/XDrop/releases/download/v1.0.3/XDrop-v1.0.3.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = UpdateChecker.parseReleaseJson(json)!!
+        assertEquals("v1.0.3", parsed.tagName)
+        assertEquals("1.0.3", parsed.versionName)
+        assertEquals("XDrop-v1.0.3.apk", parsed.apkFileName)
+        assertEquals(
+            "https://github.com/junobonnie/XDrop/releases/download/v1.0.3/XDrop-v1.0.3.apk",
+            parsed.apkDownloadUrl
+        )
+        assertEquals("Bug fixes", parsed.releaseNotes)
+
+        val draftJson = """{ "tag_name": "v9.9.9", "draft": true }"""
+        assertEquals(null, UpdateChecker.parseReleaseJson(draftJson))
+    }
+
+    @Test
     fun parsesMinimalAvcMp4AndConvertsToAnnexB() {
         fun box(type: String, payload: ByteArray): ByteArray {
             val out = java.io.ByteArrayOutputStream()

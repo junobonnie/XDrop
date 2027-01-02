@@ -29,6 +29,7 @@ import com.xdrop.downloader.core.ClipboardHelper
 import com.xdrop.downloader.core.DownloadEngine
 import com.xdrop.downloader.core.LinkParser
 import com.xdrop.downloader.core.MediaStoreSaver
+import com.xdrop.downloader.core.UpdateChecker
 import com.xdrop.downloader.core.XAuthManager
 import com.xdrop.downloader.data.DownloadStatus
 import com.xdrop.downloader.data.EngineSnapshot
@@ -145,6 +146,10 @@ class MainActivity : AppCompatActivity() {
         requestInitialPermissions()
         observeState()
         handleIncomingIntent(intent)
+        if (!checkedUpdateThisProcess && engine.settingsStore.settings.value.autoCheckUpdates) {
+            checkedUpdateThisProcess = true
+            checkForUpdates(manual = false)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -576,6 +581,7 @@ class MainActivity : AppCompatActivity() {
         sb.swAutoFloat.isChecked = current.autoFloatOnHome
         sb.swConvertGif.isChecked = current.convertGifToGif
         sb.swCompatVideo.isChecked = current.compatVideoCodec
+        sb.swAutoCheckUpdates.isChecked = current.autoCheckUpdates
 
         when (current.maxConcurrency) {
             1 -> sb.chipConc1.isChecked = true
@@ -613,6 +619,9 @@ class MainActivity : AppCompatActivity() {
         sb.swCompatVideo.setOnCheckedChangeListener { _, checked ->
             engine.settingsStore.updateSettings { it.copy(compatVideoCodec = checked) }
         }
+        sb.swAutoCheckUpdates.setOnCheckedChangeListener { _, checked ->
+            engine.settingsStore.updateSettings { it.copy(autoCheckUpdates = checked) }
+        }
 
         sb.cgConcurrency.setOnCheckedStateChangeListener { _, ids ->
             val value = when (ids.firstOrNull()) {
@@ -644,6 +653,12 @@ class MainActivity : AppCompatActivity() {
             engine.settingsStore.clearHistory()
             Toast.makeText(this, "기록 삭제됨", Toast.LENGTH_SHORT).show()
             dialog.dismiss()
+        }
+
+        sb.btnCheckUpdate.text = "v${currentAppVersion()} · 업데이트 확인"
+        sb.btnCheckUpdate.setOnClickListener {
+            Toast.makeText(this, "업데이트 확인 중...", Toast.LENGTH_SHORT).show()
+            checkForUpdates(manual = true)
         }
 
         dialog.show()
@@ -1004,9 +1019,98 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun currentAppVersion(): String {
+        return runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            info.versionName.orEmpty().ifBlank { "1.0.0" }
+        }.getOrDefault("1.0.0")
+    }
+
+    private fun checkForUpdates(manual: Boolean) {
+        val currentVersion = currentAppVersion()
+        lifecycleScope.launch {
+            when (val result = UpdateChecker.checkLatest(currentVersion)) {
+                is UpdateChecker.CheckResult.UpdateAvailable -> {
+                    if (isFinishing || isDestroyed) return@launch
+                    val rel = result.release
+                    if (!manual && rel.tagName == engine.settingsStore.getSkippedUpdateTag()) {
+                        return@launch
+                    }
+                    showUpdateDialog(rel, currentVersion, manual)
+                }
+                is UpdateChecker.CheckResult.UpToDate -> {
+                    if (manual && !isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "최신 버전입니다 (v$currentVersion)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is UpdateChecker.CheckResult.Failed -> {
+                    if (manual && !isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "업데이트 확인 실패",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(
+        release: UpdateChecker.ReleaseInfo,
+        currentVersion: String,
+        manual: Boolean
+    ) {
+        val notes = release.releaseNotes
+            .lineSequence()
+            .filter { it.isNotBlank() }
+            .take(8)
+            .joinToString("\n")
+            .take(400)
+        val message = buildString {
+            append("현재 v$currentVersion → ${release.tagName}")
+            if (notes.isNotBlank()) {
+                append("\n\n")
+                append(notes)
+            }
+        }
+        val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
+
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle("새 업데이트 (${release.tagName})")
+            .setMessage(message)
+            .setPositiveButton("다운로드") { _, _ ->
+                suppressAutoFloatOnce = true
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                }.onFailure {
+                    suppressAutoFloatOnce = false
+                    Toast.makeText(this, "브라우저를 열 수 없음", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("닫기", null)
+
+        if (!manual) {
+            builder.setNeutralButton("이 버전 건너뛰기") { _, _ ->
+                engine.settingsStore.setSkippedUpdateTag(release.tagName)
+            }
+        }
+        builder.show()
+    }
+
     private fun readClipboard(): String = ClipboardHelper.readClipboard(this)
 
     companion object {
         const val EXTRA_REQUEST_OVERLAY = "extra_request_overlay"
+        private var checkedUpdateThisProcess = false
     }
 }

@@ -120,6 +120,7 @@ data class UserSettings(
     val autoFloatOnHome: Boolean = true,
     val convertGifToGif: Boolean = true,
     val compatVideoCodec: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
     val saveTargetMode: SaveTargetMode = SaveTargetMode.DEFAULT,
     val customFolderUri: String = "",
     val customFolderPath: String = "Download/XDrop",

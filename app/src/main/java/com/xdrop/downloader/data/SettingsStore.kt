@@ -55,6 +55,7 @@ class SettingsStore(context: Context) {
             autoFloatOnHome = prefs.getBoolean(KEY_AUTO_FLOAT, true),
             convertGifToGif = prefs.getBoolean(KEY_CONVERT_GIF, true),
             compatVideoCodec = prefs.getBoolean(KEY_COMPAT_VIDEO, true),
+            autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
             saveTargetMode = mode,
             customFolderUri = if (migratedFromAlbum) "" else prefs.getString(KEY_CUSTOM_FOLDER_URI, "").orEmpty(),
             customFolderPath = resolvedPath,
@@ -77,6 +78,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_AUTO_FLOAT, next.autoFloatOnHome)
             .putBoolean(KEY_CONVERT_GIF, next.convertGifToGif)
             .putBoolean(KEY_COMPAT_VIDEO, next.compatVideoCodec)
+            .putBoolean(KEY_AUTO_CHECK_UPDATES, next.autoCheckUpdates)
             .putString(KEY_SAVE_MODE, next.saveTargetMode.name)
             .putString(KEY_CUSTOM_FOLDER_URI, next.customFolderUri)
             .putString(KEY_CUSTOM_FOLDER_PATH, next.customFolderPath)
@@ -84,6 +86,12 @@ class SettingsStore(context: Context) {
             .putString(KEY_USER_VIDEO_PATH, next.userVideoFolderPath)
             .apply()
         _settings.value = next
+    }
+
+    fun getSkippedUpdateTag(): String = prefs.getString(KEY_SKIPPED_UPDATE_TAG, "").orEmpty()
+
+    fun setSkippedUpdateTag(tag: String) {
+        prefs.edit().putString(KEY_SKIPPED_UPDATE_TAG, tag).apply()
     }
 
     private val historyLock = Any()
@@ -178,6 +186,8 @@ class SettingsStore(context: Context) {
         private const val KEY_AUTO_FLOAT = "auto_float_on_home"
         private const val KEY_CONVERT_GIF = "convert_gif_to_gif"
         private const val KEY_COMPAT_VIDEO = "compat_video_codec"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_SKIPPED_UPDATE_TAG = "skipped_update_tag"
         private const val KEY_SAVE_MODE = "save_target_mode"
         private const val KEY_CUSTOM_FOLDER_URI = "custom_folder_uri"
         private const val KEY_CUSTOM_FOLDER_PATH = "custom_folder_path"
