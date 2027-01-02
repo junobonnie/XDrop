@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,8 +58,11 @@ class DownloadEngine private constructor(private val appContext: Context) {
     private val pendingLinks = Channel<ParsedLink>(capacity = Channel.UNLIMITED)
     private val taskMap = LinkedHashMap<String, DownloadTask>()
 
+    private val activeRetryJobs = ConcurrentHashMap.newKeySet<Job>()
     private var evictedCompleted = 0
     private var evictedSkipped = 0
+    private var evictedFailed = 0
+    private var evictedCancelled = 0
     private var activeBatchJob: Job? = null
     private val activeResolvers = AtomicInteger(0)
     private val activeDownloads = AtomicInteger(0)
@@ -146,9 +150,12 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 ensureServiceStarted()
                 val semaphore = currentDownloadSemaphore()
                 mediaToRetry.forEach { media ->
-                    scope.launch {
+                    lateinit var job: Job
+                    job = scope.launch {
                         semaphore.withPermit { downloadSingleItem(media) }
                     }
+                    activeRetryJobs.add(job)
+                    job.invokeOnCompletion { activeRetryJobs.remove(job) }
                 }
             }
         }
@@ -157,9 +164,12 @@ class DownloadEngine private constructor(private val appContext: Context) {
     fun cancelAll() {
         activeBatchJob?.cancel()
         activeBatchJob = null
+        activeRetryJobs.forEach { it.cancel() }
+        activeRetryJobs.clear()
         while (pendingLinks.tryReceive().isSuccess) {
             // drain
         }
+        settingsStore.flushPendingHistory()
         scope.launch {
             stateMutex.withLock {
                 taskMap.entries.forEach { (id, task) ->
@@ -199,6 +209,8 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 }
                 evictedCompleted = 0
                 evictedSkipped = 0
+                evictedFailed = 0
+                evictedCancelled = 0
                 emitSnapshotLocked()
             }
         }
@@ -261,6 +273,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 if (!finalSnapshot.isRunning) {
                     DownloadService.notifyIdle(appContext, finalSnapshot.statusText)
                 }
+                settingsStore.flushPendingHistory()
             }
         }
     }
@@ -460,8 +473,8 @@ class DownloadEngine private constructor(private val appContext: Context) {
             }
         }
 
-        // Launch downloads concurrently within semaphore limit
-        scope.launch {
+        // Launch downloads concurrently as children of the caller job so cancelAll() stops them immediately
+        coroutineScope {
             val jobs = added.map { item ->
                 launch {
                     downloadSemaphore.withPermit {
@@ -470,7 +483,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 }
             }
             jobs.forEach { it.join() }
-        }.join()
+        }
     }
 
     private suspend fun downloadSingleItem(item: MediaItem) {
@@ -515,7 +528,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 stateMutex.withLock {
                     taskMap[item.id] = DownloadTask(
                         id = item.id,
-                        media = targetItem,
+                        media = targetItem.copy(videoVariants = emptyList()),
                         status = DownloadStatus.SKIPPED,
                         progress = 100,
                         savedUri = existing.toString()
@@ -697,7 +710,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                         stateMutex.withLock {
                             taskMap[item.id] = DownloadTask(
                                 id = item.id,
-                                media = actualItem,
+                                media = actualItem.copy(videoVariants = emptyList()),
                                 status = DownloadStatus.COMPLETED,
                                 progress = 100,
                                 bytesDownloaded = saved.bytesWritten,
@@ -835,19 +848,39 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
     private fun pruneOldTasksLocked() {
         if (taskMap.size <= MAX_RETAINED_TASKS) return
-        val iterator = taskMap.entries.iterator()
-        while (taskMap.size > MAX_RETAINED_TASKS && iterator.hasNext()) {
-            val entry = iterator.next()
+        val firstPass = taskMap.entries.iterator()
+        while (taskMap.size > MAX_RETAINED_TASKS && firstPass.hasNext()) {
+            val entry = firstPass.next()
             when (entry.value.status) {
                 DownloadStatus.COMPLETED -> {
                     evictedCompleted++
                     seenTaskIds.remove(entry.key)
-                    iterator.remove()
+                    firstPass.remove()
                 }
                 DownloadStatus.SKIPPED -> {
                     evictedSkipped++
                     seenTaskIds.remove(entry.key)
-                    iterator.remove()
+                    firstPass.remove()
+                }
+                else -> Unit
+            }
+        }
+        if (taskMap.size <= MAX_RETAINED_TASKS) return
+        val secondPass = taskMap.entries.iterator()
+        while (taskMap.size > MAX_RETAINED_TASKS && secondPass.hasNext()) {
+            val entry = secondPass.next()
+            when (entry.value.status) {
+                DownloadStatus.FAILED -> {
+                    evictedFailed++
+                    seenTaskIds.remove(entry.key)
+                    failedLinks.remove(entry.key)
+                    secondPass.remove()
+                }
+                DownloadStatus.CANCELLED -> {
+                    evictedCancelled++
+                    seenTaskIds.remove(entry.key)
+                    failedLinks.remove(entry.key)
+                    secondPass.remove()
                 }
                 else -> Unit
             }
@@ -862,10 +895,10 @@ class DownloadEngine private constructor(private val appContext: Context) {
     ) {
         pruneOldTasksLocked()
         val allValues = taskMap.values
-        val total = allValues.size + evictedCompleted + evictedSkipped
+        val total = allValues.size + evictedCompleted + evictedSkipped + evictedFailed + evictedCancelled
         var completed = evictedCompleted
         var skipped = evictedSkipped
-        var failed = 0
+        var failed = evictedFailed
         var queued = 0
         val skipForVisible = (allValues.size - MAX_VISIBLE_TASKS).coerceAtLeast(0)
         val visible = ArrayList<DownloadTask>(minOf(allValues.size, MAX_VISIBLE_TASKS))

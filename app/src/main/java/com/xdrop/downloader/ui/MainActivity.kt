@@ -114,10 +114,18 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "폴더 설정됨: $label", Toast.LENGTH_SHORT).show()
                 }
                 PathPickerTarget.USER_PHOTO -> {
-                    applyUserPathFromPicker(label, isImage = true)
+                    if (isPrimaryStorageTreeUri(treeUri)) {
+                        applyUserPathFromPicker(label, isImage = true)
+                    } else {
+                        Toast.makeText(this, "유저 저장 경로는 내장 저장공간만 지원합니다", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 PathPickerTarget.USER_VIDEO -> {
-                    applyUserPathFromPicker(label, isImage = false)
+                    if (isPrimaryStorageTreeUri(treeUri)) {
+                        applyUserPathFromPicker(label, isImage = false)
+                    } else {
+                        Toast.makeText(this, "유저 저장 경로는 내장 저장공간만 지원합니다", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -698,6 +706,13 @@ class MainActivity : AppCompatActivity() {
         sb.tvUserVideoPath.setTextColor(if (!activeUserPathIsPhoto) activeColor else inactiveColor)
         sb.tvUserPhotoPath.setTypeface(null, if (activeUserPathIsPhoto) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         sb.tvUserVideoPath.setTypeface(null, if (!activeUserPathIsPhoto) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    }
+
+    private fun isPrimaryStorageTreeUri(treeUri: Uri): Boolean {
+        val docId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(treeUri) }
+            .getOrNull()
+            .orEmpty()
+        return docId.startsWith("primary:", ignoreCase = true)
     }
 
     private fun applyUserPathFromPicker(rawBasePath: String, isImage: Boolean) {

@@ -124,6 +124,17 @@ class SettingsStore(context: Context) {
         }
     }
 
+    fun flushPendingHistory() {
+        val snapshot = synchronized(historyLock) {
+            val hadPending = pendingSaveJob?.isActive == true
+            if (!hadPending) return
+            pendingSaveJob?.cancel()
+            pendingSaveJob = null
+            _history.value
+        }
+        ioScope.launch { saveHistory(snapshot) }
+    }
+
     private fun loadHistory(): List<HistoryEntry> {
         val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
         return runCatching {
