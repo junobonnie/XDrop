@@ -394,7 +394,8 @@ class XMediaResolver(
                 }
 
                 "video" -> {
-                    val best = pickBestVideoFormat(m) ?: continue
+                    val variants = extractVideoVariants(m)
+                    val best = variants.firstOrNull() ?: continue
                     items.add(
                         MediaItem(
                             id = "${statusId}_${mediaId}_video",
@@ -410,7 +411,16 @@ class XMediaResolver(
                             height = if (best.height > 0) best.height else m.optInt("height", 0),
                             bitrate = best.bitrate,
                             thumbnailUrl = m.optString("thumbnail_url").ifBlank { null },
-                            caption = caption
+                            caption = caption,
+                            videoVariants = variants.map {
+                                com.xdrop.downloader.data.VideoVariantOption(
+                                    url = it.url,
+                                    bitrate = it.bitrate,
+                                    width = it.width,
+                                    height = it.height,
+                                    codec = it.codec
+                                )
+                            }
                         )
                     )
                 }
@@ -445,10 +455,11 @@ class XMediaResolver(
         val url: String,
         val bitrate: Long,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val codec: String = ""
     )
 
-    internal fun pickBestVideoFormat(mediaObj: JSONObject): VideoVariant? {
+    internal fun extractVideoVariants(mediaObj: JSONObject): List<VideoVariant> {
         val formats = mediaObj.optJSONArray("formats") ?: mediaObj.optJSONArray("variants")
         val candidates = ArrayList<VideoVariant>()
 
@@ -466,20 +477,37 @@ class XMediaResolver(
 
                 val bitrate = f.optLong("bitrate", 0L)
                 val (w, h) = parseDimensionsFromUrl(url)
-                candidates.add(VideoVariant(url, bitrate, w, h))
+                val rawCodec = f.optString("codec", "").lowercase()
+                val codec = rawCodec.ifBlank {
+                    when {
+                        url.contains("/avc1/", ignoreCase = true) -> "h264"
+                        url.contains("/hvc1/", ignoreCase = true) || url.contains("/hev1/", ignoreCase = true) -> "hevc"
+                        url.contains("/av01/", ignoreCase = true) -> "av1"
+                        url.contains("/vp09/", ignoreCase = true) -> "vp9"
+                        else -> ""
+                    }
+                }
+                candidates.add(VideoVariant(url, bitrate, w, h, codec))
             }
         }
 
         if (candidates.isNotEmpty()) {
-            return candidates.maxWithOrNull(
-                compareBy<VideoVariant>({ it.bitrate }, { it.width.toLong() * it.height.toLong() })
-            )
+            return candidates
+                .distinctBy { it.url }
+                .sortedWith(
+                    compareByDescending<VideoVariant> { it.bitrate }
+                        .thenByDescending { it.width.toLong() * it.height.toLong() }
+                )
         }
 
         val fallbackUrl = mediaObj.optString("url", "")
-        if (fallbackUrl.isBlank()) return null
+        if (fallbackUrl.isBlank()) return emptyList()
         val (w, h) = parseDimensionsFromUrl(fallbackUrl)
-        return VideoVariant(fallbackUrl, 0L, w, h)
+        return listOf(VideoVariant(fallbackUrl, 0L, w, h))
+    }
+
+    internal fun pickBestVideoFormat(mediaObj: JSONObject): VideoVariant? {
+        return extractVideoVariants(mediaObj).firstOrNull()
     }
 
     private fun parseDimensionsFromUrl(url: String): Pair<Int, Int> {

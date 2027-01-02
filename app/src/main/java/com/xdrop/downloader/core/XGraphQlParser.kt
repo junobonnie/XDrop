@@ -201,7 +201,8 @@ object XGraphQlParser {
                 }
 
                 "video" -> {
-                    val best = pickBestMp4Variant(m.optJSONObject("video_info")) ?: continue
+                    val variants = extractMp4Variants(m.optJSONObject("video_info"))
+                    val best = variants.firstOrNull() ?: continue
                     items.add(
                         MediaItem(
                             id = "${statusId}_${mediaId}_video",
@@ -216,13 +217,22 @@ object XGraphQlParser {
                             height = if (best.height > 0) best.height else origH,
                             bitrate = best.bitrate,
                             thumbnailUrl = m.optString("media_url_https").ifBlank { null },
-                            caption = caption
+                            caption = caption,
+                            videoVariants = variants.map {
+                                com.xdrop.downloader.data.VideoVariantOption(
+                                    url = it.url,
+                                    bitrate = it.bitrate,
+                                    width = it.width,
+                                    height = it.height,
+                                    codec = it.codec
+                                )
+                            }
                         )
                     )
                 }
 
                 "animated_gif" -> {
-                    val best = pickBestMp4Variant(m.optJSONObject("video_info")) ?: continue
+                    val best = extractMp4Variants(m.optJSONObject("video_info")).firstOrNull() ?: continue
                     items.add(
                         MediaItem(
                             id = "${statusId}_${mediaId}_gif",
@@ -245,10 +255,16 @@ object XGraphQlParser {
         return items
     }
 
-    private data class Variant(val url: String, val bitrate: Long, val width: Int, val height: Int)
+    private data class Variant(
+        val url: String,
+        val bitrate: Long,
+        val width: Int,
+        val height: Int,
+        val codec: String = ""
+    )
 
-    private fun pickBestMp4Variant(videoInfo: JSONObject?): Variant? {
-        val variants = videoInfo?.optJSONArray("variants") ?: return null
+    private fun extractMp4Variants(videoInfo: JSONObject?): List<Variant> {
+        val variants = videoInfo?.optJSONArray("variants") ?: return emptyList()
         val candidates = ArrayList<Variant>()
         for (i in 0 until variants.length()) {
             val v = variants.optJSONObject(i) ?: continue
@@ -260,11 +276,21 @@ object XGraphQlParser {
             val m = RES_REGEX.find(url)
             val w = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
             val h = m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-            candidates.add(Variant(url, bitrate, w, h))
+            val codec = when {
+                url.contains("/avc1/", ignoreCase = true) -> "h264"
+                url.contains("/hvc1/", ignoreCase = true) || url.contains("/hev1/", ignoreCase = true) -> "hevc"
+                url.contains("/av01/", ignoreCase = true) -> "av1"
+                url.contains("/vp09/", ignoreCase = true) -> "vp9"
+                else -> ""
+            }
+            candidates.add(Variant(url, bitrate, w, h, codec))
         }
-        return candidates.maxWithOrNull(
-            compareBy<Variant>({ it.bitrate }, { it.width.toLong() * it.height.toLong() })
-        )
+        return candidates
+            .distinctBy { it.url }
+            .sortedWith(
+                compareByDescending<Variant> { it.bitrate }
+                    .thenByDescending { it.width.toLong() * it.height.toLong() }
+            )
     }
 
     private fun sanitize(raw: String): String {

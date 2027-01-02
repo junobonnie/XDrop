@@ -476,21 +476,37 @@ class DownloadEngine private constructor(private val appContext: Context) {
     private suspend fun downloadSingleItem(item: MediaItem) {
         val settings = settingsStore.settings.value
 
-        val shouldConvertGif = item.kind == MediaKind.GIF &&
-            settings.convertGifToGif &&
-            (item.fileName.endsWith(".mp4", ignoreCase = true) || item.url.contains(".mp4", ignoreCase = true))
-        val targetItem = if (shouldConvertGif) {
-            val gifName = if (item.fileName.endsWith(".mp4", ignoreCase = true)) {
-                item.fileName.replace(Regex("\\.mp4$", RegexOption.IGNORE_CASE), ".gif")
-            } else {
-                "${item.fileName.substringBeforeLast('.')}.gif"
-            }
+        val chosenVariant = if (item.kind == MediaKind.VIDEO && item.videoVariants.isNotEmpty()) {
+            VideoCodecCompat.pickBestVariant(item, settings.compatVideoCodec)
+        } else {
+            null
+        }
+        val effectiveItem = if (chosenVariant != null) {
             item.copy(
+                url = chosenVariant.url,
+                width = if (chosenVariant.width > 0) chosenVariant.width else item.width,
+                height = if (chosenVariant.height > 0) chosenVariant.height else item.height,
+                bitrate = chosenVariant.bitrate
+            )
+        } else {
+            item
+        }
+
+        val shouldConvertGif = effectiveItem.kind == MediaKind.GIF &&
+            settings.convertGifToGif &&
+            (effectiveItem.fileName.endsWith(".mp4", ignoreCase = true) || effectiveItem.url.contains(".mp4", ignoreCase = true))
+        val targetItem = if (shouldConvertGif) {
+            val gifName = if (effectiveItem.fileName.endsWith(".mp4", ignoreCase = true)) {
+                effectiveItem.fileName.replace(Regex("\\.mp4$", RegexOption.IGNORE_CASE), ".gif")
+            } else {
+                "${effectiveItem.fileName.substringBeforeLast('.')}.gif"
+            }
+            effectiveItem.copy(
                 fileName = gifName,
                 mimeType = "image/gif"
             )
         } else {
-            item
+            effectiveItem
         }
 
         if (settings.skipDuplicates) {
@@ -524,7 +540,11 @@ class DownloadEngine private constructor(private val appContext: Context) {
             )
         }
 
-        val urlsToTry = listOfNotNull(item.url, item.fallbackUrl).distinct()
+        val urlsToTry = if (effectiveItem.kind == MediaKind.VIDEO && effectiveItem.videoVariants.isNotEmpty()) {
+            VideoCodecCompat.buildCandidateUrls(effectiveItem, chosenVariant, settings.compatVideoCodec)
+        } else {
+            listOfNotNull(effectiveItem.url, effectiveItem.fallbackUrl).distinct()
+        }
         var lastError: Exception? = null
 
         try {
@@ -644,7 +664,18 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                 runCatching { tmpGif.delete() }
                             }
                         } else {
-                            val directItem = item.copy(mimeType = resolvedMime)
+                            val matchedVariant = effectiveItem.videoVariants.firstOrNull { it.url == candidateUrl }
+                            val directItem = if (matchedVariant != null) {
+                                effectiveItem.copy(
+                                    url = matchedVariant.url,
+                                    width = if (matchedVariant.width > 0) matchedVariant.width else effectiveItem.width,
+                                    height = if (matchedVariant.height > 0) matchedVariant.height else effectiveItem.height,
+                                    bitrate = matchedVariant.bitrate,
+                                    mimeType = resolvedMime
+                                )
+                            } else {
+                                effectiveItem.copy(mimeType = resolvedMime)
+                            }
                             val directSaved = saver.saveStream(
                                 item = directItem,
                                 settings = settings,

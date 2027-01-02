@@ -54,9 +54,12 @@ class SettingsStore(context: Context) {
             maxUserPosts = prefs.getInt(KEY_MAX_USER_POSTS, 0).coerceAtLeast(0),
             autoFloatOnHome = prefs.getBoolean(KEY_AUTO_FLOAT, true),
             convertGifToGif = prefs.getBoolean(KEY_CONVERT_GIF, true),
+            compatVideoCodec = prefs.getBoolean(KEY_COMPAT_VIDEO, true),
             saveTargetMode = mode,
             customFolderUri = if (migratedFromAlbum) "" else prefs.getString(KEY_CUSTOM_FOLDER_URI, "").orEmpty(),
-            customFolderPath = resolvedPath
+            customFolderPath = resolvedPath,
+            userPhotoFolderPath = prefs.getString(KEY_USER_PHOTO_PATH, "").orEmpty(),
+            userVideoFolderPath = prefs.getString(KEY_USER_VIDEO_PATH, "").orEmpty()
         )
     }
 
@@ -73,9 +76,12 @@ class SettingsStore(context: Context) {
             .putInt(KEY_MAX_USER_POSTS, next.maxUserPosts.coerceAtLeast(0))
             .putBoolean(KEY_AUTO_FLOAT, next.autoFloatOnHome)
             .putBoolean(KEY_CONVERT_GIF, next.convertGifToGif)
+            .putBoolean(KEY_COMPAT_VIDEO, next.compatVideoCodec)
             .putString(KEY_SAVE_MODE, next.saveTargetMode.name)
             .putString(KEY_CUSTOM_FOLDER_URI, next.customFolderUri)
             .putString(KEY_CUSTOM_FOLDER_PATH, next.customFolderPath)
+            .putString(KEY_USER_PHOTO_PATH, next.userPhotoFolderPath)
+            .putString(KEY_USER_VIDEO_PATH, next.userVideoFolderPath)
             .apply()
         _settings.value = next
     }
@@ -171,9 +177,12 @@ class SettingsStore(context: Context) {
         private const val KEY_MAX_USER_POSTS = "max_user_posts"
         private const val KEY_AUTO_FLOAT = "auto_float_on_home"
         private const val KEY_CONVERT_GIF = "convert_gif_to_gif"
+        private const val KEY_COMPAT_VIDEO = "compat_video_codec"
         private const val KEY_SAVE_MODE = "save_target_mode"
         private const val KEY_CUSTOM_FOLDER_URI = "custom_folder_uri"
         private const val KEY_CUSTOM_FOLDER_PATH = "custom_folder_path"
+        private const val KEY_USER_PHOTO_PATH = "user_photo_folder_path"
+        private const val KEY_USER_VIDEO_PATH = "user_video_folder_path"
         private const val KEY_HISTORY = "history_json"
         private const val MAX_HISTORY = 300
         private const val HISTORY_SAVE_DEBOUNCE_MS = 1500L

@@ -42,13 +42,15 @@ class MediaStoreSaver(private val context: Context) {
             username = item.username,
             groupByUser = settings.groupByUserFolder,
             saveTargetMode = settings.saveTargetMode,
-            customFolderPath = settings.customFolderPath
+            customFolderPath = settings.customFolderPath,
+            userPhotoFolderPath = settings.userPhotoFolderPath,
+            userVideoFolderPath = settings.userVideoFolderPath
         )
     }
 
     fun findExistingUri(item: MediaItem, settings: UserSettings): Uri? {
         // Check SAF custom folder first if configured
-        val safUri = activeSafTreeUri(settings)
+        val safUri = activeSafTreeUri(item, settings)
         if (safUri != null) {
             val subFolder = userSubFolderIfNeeded(item, settings)
             val existingSaf = runCatching { findSafFileUri(safUri, subFolder, item.fileName) }.getOrNull()
@@ -83,7 +85,7 @@ class MediaStoreSaver(private val context: Context) {
         totalBytes: Long,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): SavedResult {
-        val safUri = activeSafTreeUri(settings)
+        val safUri = activeSafTreeUri(item, settings)
         if (safUri != null) {
             val safResult = runCatching {
                 saveViaSaf(safUri, item, settings, inputStream, totalBytes, onProgress)
@@ -99,7 +101,12 @@ class MediaStoreSaver(private val context: Context) {
         }
     }
 
-    private fun activeSafTreeUri(settings: UserSettings): Uri? {
+    private fun activeSafTreeUri(item: MediaItem, settings: UserSettings): Uri? {
+        if (item.fromUserLink) {
+            val isImageFile = item.mimeType.startsWith("image/") || item.kind == MediaKind.IMAGE
+            val userTemplate = if (isImageFile) settings.userPhotoFolderPath else settings.userVideoFolderPath
+            if (userTemplate.isNotBlank()) return null
+        }
         if (settings.saveTargetMode != SaveTargetMode.FOLDER) return null
         val raw = settings.customFolderUri.trim()
         if (raw.isBlank()) return null
@@ -360,14 +367,45 @@ class MediaStoreSaver(private val context: Context) {
             "documents" to "Documents"
         )
 
+        const val USER_TAG = "<@user>"
+        private const val USER_TAG_SENTINEL = "XDROPUSERTAGTOKEN"
+        private val USER_TAG_REGEX = Regex("""<@user>""", RegexOption.IGNORE_CASE)
+
+        fun normalizeUserTemplatePath(raw: String, isImage: Boolean): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return ""
+            val withSentinel = trimmed.replace(USER_TAG_REGEX, USER_TAG_SENTINEL)
+            val normalized = normalizeRelativeFolderPath(withSentinel, isImage)
+            return normalized.replace(USER_TAG_SENTINEL, USER_TAG)
+        }
+
+        fun resolveUserTemplatePath(template: String, username: String, isImage: Boolean): String {
+            val safeUser = if (username.isNotBlank() && username != "direct") {
+                sanitizeFolder(username)
+            } else {
+                ""
+            }
+            val replaced = template.replace(USER_TAG_REGEX, safeUser)
+            return normalizeRelativeFolderPath(replaced, isImage)
+        }
+
         fun computeRelativeFolder(
             isUserLink: Boolean,
             isImage: Boolean,
             username: String,
             groupByUser: Boolean,
             saveTargetMode: SaveTargetMode = SaveTargetMode.DEFAULT,
-            customFolderPath: String = "Download/XDrop"
+            customFolderPath: String = "Download/XDrop",
+            userPhotoFolderPath: String = "",
+            userVideoFolderPath: String = ""
         ): String {
+            if (isUserLink) {
+                val userTemplate = if (isImage) userPhotoFolderPath else userVideoFolderPath
+                if (userTemplate.isNotBlank()) {
+                    return resolveUserTemplatePath(userTemplate, username, isImage)
+                }
+            }
+
             val userSub = if (groupByUser && isUserLink && username.isNotBlank() && username != "direct") {
                 sanitizeFolder(username).ifBlank { null }
             } else {

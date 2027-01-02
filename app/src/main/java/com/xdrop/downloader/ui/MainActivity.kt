@@ -9,8 +9,11 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -49,9 +52,13 @@ class MainActivity : AppCompatActivity() {
 
     private var showingHistory = false
     private var latestSnapshot = EngineSnapshot()
+    private enum class PathPickerTarget { GENERAL, USER_PHOTO, USER_VIDEO }
+
     private var suppressAutoFloatOnce = false
     private var autoOpenedFloating = false
     private var activeSettingsBinding: DialogSettingsBinding? = null
+    private var pendingPathTarget = PathPickerTarget.GENERAL
+    private var activeUserPathIsPhoto = true
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -93,15 +100,25 @@ class MainActivity : AppCompatActivity() {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { contentResolver.takePersistableUriPermission(treeUri, flags) }
             val label = MediaStoreSaver.formatTreeUriLabel(treeUri)
-            engine.settingsStore.updateSettings {
-                it.copy(
-                    saveTargetMode = SaveTargetMode.FOLDER,
-                    customFolderUri = treeUri.toString(),
-                    customFolderPath = label
-                )
+            when (pendingPathTarget) {
+                PathPickerTarget.GENERAL -> {
+                    engine.settingsStore.updateSettings {
+                        it.copy(
+                            saveTargetMode = SaveTargetMode.FOLDER,
+                            customFolderUri = treeUri.toString(),
+                            customFolderPath = label
+                        )
+                    }
+                    activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
+                    Toast.makeText(this, "폴더 설정됨: $label", Toast.LENGTH_SHORT).show()
+                }
+                PathPickerTarget.USER_PHOTO -> {
+                    applyUserPathFromPicker(label, isImage = true)
+                }
+                PathPickerTarget.USER_VIDEO -> {
+                    applyUserPathFromPicker(label, isImage = false)
+                }
             }
-            activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
-            Toast.makeText(this, "폴더 설정됨: $label", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -458,10 +475,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         sb.btnPickGallery.setOnClickListener {
+            pendingPathTarget = PathPickerTarget.GENERAL
             requestGalleryAlbumPicker()
         }
 
         sb.btnPickFolder.setOnClickListener {
+            pendingPathTarget = PathPickerTarget.GENERAL
             suppressAutoFloatOnce = true
             runCatching { folderPickerLauncher.launch(null) }
                 .onFailure { Toast.makeText(this, "폴더 선택기를 열 수 없음", Toast.LENGTH_SHORT).show() }
@@ -485,11 +504,78 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        sb.cgUserPathTarget.setOnCheckedStateChangeListener { _, ids ->
+            activeUserPathIsPhoto = ids.firstOrNull() != R.id.chipUserVideo
+            bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+        }
+
+        sb.tvUserPhotoPath.setOnClickListener {
+            activeUserPathIsPhoto = true
+            if (!sb.chipUserPhoto.isChecked) sb.chipUserPhoto.isChecked = true
+            bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+        }
+
+        sb.tvUserVideoPath.setOnClickListener {
+            activeUserPathIsPhoto = false
+            if (!sb.chipUserVideo.isChecked) sb.chipUserVideo.isChecked = true
+            bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+        }
+
+        sb.btnUserPickGallery.setOnClickListener {
+            pendingPathTarget = if (activeUserPathIsPhoto) {
+                PathPickerTarget.USER_PHOTO
+            } else {
+                PathPickerTarget.USER_VIDEO
+            }
+            requestGalleryAlbumPicker()
+        }
+
+        sb.btnUserPickFolder.setOnClickListener {
+            pendingPathTarget = if (activeUserPathIsPhoto) {
+                PathPickerTarget.USER_PHOTO
+            } else {
+                PathPickerTarget.USER_VIDEO
+            }
+            suppressAutoFloatOnce = true
+            runCatching { folderPickerLauncher.launch(null) }
+                .onFailure { Toast.makeText(this, "폴더 선택기를 열 수 없음", Toast.LENGTH_SHORT).show() }
+        }
+
+        sb.btnUserEditPath.setOnClickListener {
+            val s = engine.settingsStore.settings.value
+            val isPhoto = activeUserPathIsPhoto
+            showUserPathInputDialog(
+                title = if (isPhoto) "유저 사진 저장 경로" else "유저 동영상 저장 경로",
+                hint = if (isPhoto) "예: DCIM/<@user>, Pictures/<@user>" else "예: DCIM/<@user>, Movies/<@user>",
+                initial = if (isPhoto) {
+                    s.userPhotoFolderPath.ifBlank { "Pictures/XDrop/${MediaStoreSaver.USER_TAG}" }
+                } else {
+                    s.userVideoFolderPath.ifBlank { "Movies/XDrop/${MediaStoreSaver.USER_TAG}" }
+                },
+                isImage = isPhoto
+            ) { newTemplate ->
+                engine.settingsStore.updateSettings {
+                    if (isPhoto) it.copy(userPhotoFolderPath = newTemplate)
+                    else it.copy(userVideoFolderPath = newTemplate)
+                }
+                bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+            }
+        }
+
+        sb.btnResetUserPaths.setOnClickListener {
+            engine.settingsStore.updateSettings {
+                it.copy(userPhotoFolderPath = "", userVideoFolderPath = "")
+            }
+            bindSaveLocationUi(sb, engine.settingsStore.settings.value)
+            Toast.makeText(this, "유저 경로 초기화됨", Toast.LENGTH_SHORT).show()
+        }
+
         sb.swGroupFolder.isChecked = current.groupByUserFolder
         sb.swSkipDup.isChecked = current.skipDuplicates
         sb.swIncludeQuote.isChecked = current.includeQuotedMedia
         sb.swAutoFloat.isChecked = current.autoFloatOnHome
         sb.swConvertGif.isChecked = current.convertGifToGif
+        sb.swCompatVideo.isChecked = current.compatVideoCodec
 
         when (current.maxConcurrency) {
             1 -> sb.chipConc1.isChecked = true
@@ -523,6 +609,9 @@ class MainActivity : AppCompatActivity() {
         }
         sb.swConvertGif.setOnCheckedChangeListener { _, checked ->
             engine.settingsStore.updateSettings { it.copy(convertGifToGif = checked) }
+        }
+        sb.swCompatVideo.setOnCheckedChangeListener { _, checked ->
+            engine.settingsStore.updateSettings { it.copy(compatVideoCodec = checked) }
         }
 
         sb.cgConcurrency.setOnCheckedStateChangeListener { _, ids ->
@@ -574,6 +663,55 @@ class MainActivity : AppCompatActivity() {
                 sb.tvSavePathValue.text = pathLabel
             }
         }
+
+        val hasCustomUserPath = s.userPhotoFolderPath.isNotBlank() || s.userVideoFolderPath.isNotBlank()
+        sb.btnResetUserPaths.visibility = if (hasCustomUserPath) View.VISIBLE else View.GONE
+        if (activeUserPathIsPhoto) {
+            if (!sb.chipUserPhoto.isChecked) sb.chipUserPhoto.isChecked = true
+        } else {
+            if (!sb.chipUserVideo.isChecked) sb.chipUserVideo.isChecked = true
+        }
+
+        val photoLabel = s.userPhotoFolderPath.ifBlank { "기본 (Pictures/XDrop/${MediaStoreSaver.USER_TAG})" }
+        val videoLabel = s.userVideoFolderPath.ifBlank { "기본 (Movies/XDrop/${MediaStoreSaver.USER_TAG})" }
+        sb.tvUserPhotoPath.text = "사진 · $photoLabel"
+        sb.tvUserVideoPath.text = "동영상 · $videoLabel"
+
+        val activeColor = ContextCompat.getColor(this, R.color.text_primary)
+        val inactiveColor = ContextCompat.getColor(this, R.color.text_secondary)
+        sb.tvUserPhotoPath.setTextColor(if (activeUserPathIsPhoto) activeColor else inactiveColor)
+        sb.tvUserVideoPath.setTextColor(if (!activeUserPathIsPhoto) activeColor else inactiveColor)
+        sb.tvUserPhotoPath.setTypeface(null, if (activeUserPathIsPhoto) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        sb.tvUserVideoPath.setTypeface(null, if (!activeUserPathIsPhoto) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    }
+
+    private fun applyUserPathFromPicker(rawBasePath: String, isImage: Boolean) {
+        val currentSettings = engine.settingsStore.settings.value
+        val withTag = if (currentSettings.groupByUserFolder &&
+            !rawBasePath.contains(MediaStoreSaver.USER_TAG, ignoreCase = true)
+        ) {
+            "${rawBasePath.trimEnd('/')}/${MediaStoreSaver.USER_TAG}"
+        } else {
+            rawBasePath
+        }
+        val normalized = MediaStoreSaver.normalizeUserTemplatePath(withTag, isImage)
+        if (!isImage && rawBasePath.trimStart('/').startsWith("pictures", ignoreCase = true) &&
+            normalized.startsWith("Movies", ignoreCase = true)
+        ) {
+            Toast.makeText(this, "안드로이드 정책상 동영상 경로가 Movies/로 조정됨", Toast.LENGTH_SHORT).show()
+        } else if (isImage && rawBasePath.trimStart('/').startsWith("movies", ignoreCase = true) &&
+            normalized.startsWith("Pictures", ignoreCase = true)
+        ) {
+            Toast.makeText(this, "안드로이드 정책상 사진 경로가 Pictures/로 조정됨", Toast.LENGTH_SHORT).show()
+        } else {
+            val label = if (isImage) "유저 사진" else "유저 동영상"
+            Toast.makeText(this, "$label: $normalized", Toast.LENGTH_SHORT).show()
+        }
+        engine.settingsStore.updateSettings {
+            if (isImage) it.copy(userPhotoFolderPath = normalized)
+            else it.copy(userVideoFolderPath = normalized)
+        }
+        activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
     }
 
     private fun requestGalleryAlbumPicker() {
@@ -620,21 +758,40 @@ class MainActivity : AppCompatActivity() {
 
             gb.btnCloseGallery.setOnClickListener { pickerDialog.dismiss() }
 
-            val currentPath = engine.settingsStore.settings.value.customFolderPath
+            val settings = engine.settingsStore.settings.value
+            val currentPath = when (pendingPathTarget) {
+                PathPickerTarget.GENERAL -> settings.customFolderPath
+                PathPickerTarget.USER_PHOTO -> settings.userPhotoFolderPath
+                    .replace("/${MediaStoreSaver.USER_TAG}", "", ignoreCase = true)
+                    .trimEnd('/')
+                PathPickerTarget.USER_VIDEO -> settings.userVideoFolderPath
+                    .replace("/${MediaStoreSaver.USER_TAG}", "", ignoreCase = true)
+                    .trimEnd('/')
+            }
             gb.rvGalleryAlbums.layoutManager = GridLayoutManager(this@MainActivity, 2)
             gb.rvGalleryAlbums.adapter = GalleryAlbumAdapter(
                 albums = albums,
                 selectedPath = currentPath
             ) { chosen ->
-                engine.settingsStore.updateSettings {
-                    it.copy(
-                        saveTargetMode = SaveTargetMode.FOLDER,
-                        customFolderUri = "",
-                        customFolderPath = chosen.relativePath
-                    )
+                when (pendingPathTarget) {
+                    PathPickerTarget.GENERAL -> {
+                        engine.settingsStore.updateSettings {
+                            it.copy(
+                                saveTargetMode = SaveTargetMode.FOLDER,
+                                customFolderUri = "",
+                                customFolderPath = chosen.relativePath
+                            )
+                        }
+                        activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
+                        Toast.makeText(this@MainActivity, "저장 폴더: ${chosen.relativePath}", Toast.LENGTH_SHORT).show()
+                    }
+                    PathPickerTarget.USER_PHOTO -> {
+                        applyUserPathFromPicker(chosen.relativePath, isImage = true)
+                    }
+                    PathPickerTarget.USER_VIDEO -> {
+                        applyUserPathFromPicker(chosen.relativePath, isImage = false)
+                    }
                 }
-                activeSettingsBinding?.let { bindSaveLocationUi(it, engine.settingsStore.settings.value) }
-                Toast.makeText(this@MainActivity, "저장 폴더: ${chosen.relativePath}", Toast.LENGTH_SHORT).show()
                 pickerDialog.dismiss()
             }
 
@@ -662,6 +819,128 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("저장") { _, _ ->
                 val value = input.text?.toString().orEmpty().trim()
                 if (value.isNotBlank()) onConfirm(value)
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun showUserPathInputDialog(
+        title: String,
+        hint: String,
+        initial: String,
+        isImage: Boolean,
+        onConfirm: (String) -> Unit
+    ) {
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val smallPad = (10 * density).toInt()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, smallPad, pad, smallPad / 2)
+        }
+
+        val input = EditText(this).apply {
+            this.hint = hint
+            setText(initial)
+            setSelection(text.length)
+            setSingleLine(true)
+        }
+        container.addView(input)
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+
+        val tagBtn = TextView(this).apply {
+            text = "${MediaStoreSaver.USER_TAG} 삽입"
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_blue))
+            textSize = 11.5f
+            setPadding(smallPad, (6 * density).toInt(), smallPad, (6 * density).toInt())
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val start = input.selectionStart.coerceAtLeast(0)
+                val end = input.selectionEnd.coerceAtLeast(0)
+                val min = minOf(start, end)
+                val max = maxOf(start, end)
+                input.text.replace(min, max, MediaStoreSaver.USER_TAG)
+            }
+        }
+        chipRow.addView(tagBtn)
+
+        val otherPath = if (isImage) {
+            engine.settingsStore.settings.value.userVideoFolderPath
+        } else {
+            engine.settingsStore.settings.value.userPhotoFolderPath
+        }
+        if (otherPath.isNotBlank()) {
+            val copyOtherBtn = TextView(this).apply {
+                text = if (isImage) "동영상과 동일" else "사진과 동일"
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                textSize = 11.5f
+                setPadding(smallPad, (6 * density).toInt(), smallPad, (6 * density).toInt())
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = (8 * density).toInt()
+                }
+                setOnClickListener {
+                    input.setText(otherPath)
+                    input.setSelection(input.text.length)
+                }
+            }
+            chipRow.addView(copyOtherBtn)
+        }
+
+        container.addView(chipRow)
+
+        val helper = TextView(this).apply {
+            text = "같은 폴더는 DCIM/ 또는 Download/ 사용 · 예: DCIM/<@user>"
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            textSize = 11.5f
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+        container.addView(helper)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(container)
+            .setPositiveButton("저장") { _, _ ->
+                val raw = input.text?.toString().orEmpty().trim()
+                if (raw.isBlank()) {
+                    onConfirm("")
+                    return@setPositiveButton
+                }
+                val normalized = MediaStoreSaver.normalizeUserTemplatePath(raw, isImage)
+                if (!isImage && raw.trimStart('/').startsWith("pictures", ignoreCase = true) &&
+                    normalized.startsWith("Movies", ignoreCase = true)
+                ) {
+                    Toast.makeText(
+                        this,
+                        "안드로이드 정책상 동영상 경로가 Movies/로 조정됨",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else if (isImage && raw.trimStart('/').startsWith("movies", ignoreCase = true) &&
+                    normalized.startsWith("Pictures", ignoreCase = true)
+                ) {
+                    Toast.makeText(
+                        this,
+                        "안드로이드 정책상 사진 경로가 Pictures/로 조정됨",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                onConfirm(normalized)
+            }
+            .setNeutralButton("기본값") { _, _ ->
+                onConfirm("")
             }
             .setNegativeButton("취소", null)
             .show()

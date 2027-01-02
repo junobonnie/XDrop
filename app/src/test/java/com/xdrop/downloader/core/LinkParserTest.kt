@@ -434,6 +434,128 @@ class LinkParserTest {
     }
 
     @Test
+    fun computesUserTemplatePathsWithUserTag() {
+        // Same DCIM/<@user> path for both photo and video -> identical folder
+        assertEquals(
+            "DCIM/sample_user",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = true,
+                isImage = true,
+                username = "sample_user",
+                groupByUser = false,
+                userPhotoFolderPath = "DCIM/<@user>",
+                userVideoFolderPath = "DCIM/<@user>"
+            )
+        )
+        assertEquals(
+            "DCIM/sample_user",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = true,
+                isImage = false,
+                username = "sample_user",
+                groupByUser = false,
+                userPhotoFolderPath = "DCIM/<@user>",
+                userVideoFolderPath = "DCIM/<@user>"
+            )
+        )
+        // Same Download path with custom subfolder
+        assertEquals(
+            "Download/X/sample_user",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = true,
+                isImage = false,
+                username = "sample_user",
+                groupByUser = true,
+                userVideoFolderPath = "Download/X/<@user>"
+            )
+        )
+        // Separate photo and video paths
+        assertEquals(
+            "Pictures/sample_user/img",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = true,
+                isImage = true,
+                username = "sample_user",
+                groupByUser = true,
+                userPhotoFolderPath = "Pictures/<@user>/img",
+                userVideoFolderPath = "Movies/<@user>/vid"
+            )
+        )
+        assertEquals(
+            "Movies/sample_user/vid",
+            MediaStoreSaver.computeRelativeFolder(
+                isUserLink = true,
+                isImage = false,
+                username = "sample_user",
+                groupByUser = true,
+                userPhotoFolderPath = "Pictures/<@user>/img",
+                userVideoFolderPath = "Movies/<@user>/vid"
+            )
+        )
+        // Normalization preserves <@user> tag and maps Pictures -> Movies for videos
+        assertEquals(
+            "Movies/<@user>",
+            MediaStoreSaver.normalizeUserTemplatePath("Pictures/<@user>", isImage = false)
+        )
+        assertEquals(
+            "Download/MyX/<@user>",
+            MediaStoreSaver.normalizeUserTemplatePath("MyX/<@USER>", isImage = true)
+        )
+    }
+
+    @Test
+    fun picksPlayableVideoVariantInCompatMode() {
+        val v4k = com.xdrop.downloader.data.VideoVariantOption(
+            url = "https://video.twimg.com/a/vid/avc1/2160x3840/4k.mp4?tag=29",
+            bitrate = 25_128_000L,
+            width = 2160,
+            height = 3840,
+            codec = "h264"
+        )
+        val v1080 = com.xdrop.downloader.data.VideoVariantOption(
+            url = "https://video.twimg.com/a/vid/avc1/1080x1920/1080.mp4?tag=29",
+            bitrate = 10_368_000L,
+            width = 1080,
+            height = 1920,
+            codec = "h264"
+        )
+        val v720 = com.xdrop.downloader.data.VideoVariantOption(
+            url = "https://video.twimg.com/a/vid/avc1/720x1280/720.mp4?tag=29",
+            bitrate = 2_176_000L,
+            width = 720,
+            height = 1280,
+            codec = "h264"
+        )
+        val item = com.xdrop.downloader.data.MediaItem(
+            id = "v1",
+            url = v4k.url,
+            kind = MediaKind.VIDEO,
+            fileName = "u_1.mp4",
+            mimeType = "video/mp4",
+            username = "u",
+            sourceUrl = "https://x.com/u/status/1",
+            width = 2160,
+            height = 3840,
+            bitrate = 25_128_000L,
+            videoVariants = listOf(v4k, v1080, v720)
+        )
+
+        // Compat ON picks 1080p instead of 4K60 Level 5.2
+        val compat = VideoCodecCompat.pickBestVariant(item, compatMode = true) { _, _ -> true }!!
+        assertEquals(v1080.url, compat.url)
+
+        // If hardware only supports up to 720p, falls back to 720p
+        val compat720 = VideoCodecCompat.pickBestVariant(item, compatMode = true) { w, h ->
+            maxOf(w, h) <= 1280
+        }!!
+        assertEquals(v720.url, compat720.url)
+
+        // Compat OFF keeps full 4K
+        val full = VideoCodecCompat.pickBestVariant(item, compatMode = false) { _, _ -> true }!!
+        assertEquals(v4k.url, full.url)
+    }
+
+    @Test
     fun parsesMinimalAvcMp4AndConvertsToAnnexB() {
         fun box(type: String, payload: ByteArray): ByteArray {
             val out = java.io.ByteArrayOutputStream()

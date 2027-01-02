@@ -29,6 +29,14 @@ enum class SaveTargetMode(val label: String) {
     FOLDER("폴더")
 }
 
+data class VideoVariantOption(
+    val url: String,
+    val bitrate: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val codec: String = ""
+)
+
 data class MediaItem(
     val id: String,
     val url: String,
@@ -44,7 +52,8 @@ data class MediaItem(
     val bitrate: Long = 0,
     val thumbnailUrl: String? = null,
     val caption: String = "",
-    val fromUserLink: Boolean = false
+    val fromUserLink: Boolean = false,
+    val videoVariants: List<VideoVariantOption> = emptyList()
 ) {
     val qualityLabel: String
         get() = when {
@@ -110,9 +119,13 @@ data class UserSettings(
     val maxUserPosts: Int = 0,
     val autoFloatOnHome: Boolean = true,
     val convertGifToGif: Boolean = true,
+    val compatVideoCodec: Boolean = true,
     val saveTargetMode: SaveTargetMode = SaveTargetMode.DEFAULT,
     val customFolderUri: String = "",
-    val customFolderPath: String = "Download/XDrop"
+    val customFolderPath: String = "Download/XDrop",
+    /** Blank means default routing (Pictures·Movies/XDrop or general folder mode). Supports <@user>. */
+    val userPhotoFolderPath: String = "",
+    val userVideoFolderPath: String = ""
 )
 
 data class EngineSnapshot(
