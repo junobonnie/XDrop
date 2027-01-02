@@ -16,9 +16,12 @@ import com.xdrop.downloader.data.UserSettings
 import com.xdrop.downloader.service.DownloadService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,11 +81,12 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 _snapshot.update { it.copy(history = hist) }
             }
         }
-        // Clean up any temp GIF conversion files left over from a prior force-close
+        // Clean up any temp conversion/prefetch files left over from a prior force-close
         scope.launch {
             runCatching {
-                appContext.cacheDir.listFiles { _, name -> name.startsWith("xdrop_gif_") }
-                    ?.forEach { runCatching { it.delete() } }
+                appContext.cacheDir.listFiles { _, name ->
+                    name.startsWith("xdrop_gif_") || name.startsWith("xdrop_ord_")
+                }?.forEach { runCatching { it.delete() } }
             }
         }
     }
@@ -353,7 +357,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
                 LinkType.USER_MEDIA -> {
                     val username = resolvedLink.username ?: throw IOException("계정명 오류")
-                    var foundAny = false
+                    val collectedFx = ArrayList<MediaItem>()
                     var fxError: Exception? = null
                     try {
                         resolver.resolveUserMediaStream(
@@ -366,13 +370,12 @@ class DownloadEngine private constructor(private val appContext: Context) {
                                     .filter { passesFilter(it, settings) }
                                     .map { it.copy(id = "${it.id}_user", fromUserLink = true) }
                                 if (filtered.isNotEmpty()) {
-                                    foundAny = true
-                                    enqueueResolvedMedia(filtered, downloadSemaphore)
+                                    collectedFx.addAll(filtered)
                                 }
                                 val detail = if (estimated != null && estimated > 0) {
-                                    "@$username · $postsScanned / $estimated"
+                                    "@$username · $postsScanned / $estimated · ${collectedFx.size}개"
                                 } else {
-                                    "@$username · $postsScanned"
+                                    "@$username · $postsScanned · ${collectedFx.size}개"
                                 }
                                 stateMutex.withLock {
                                     emitSnapshotLocked(detailOverride = detail)
@@ -385,42 +388,44 @@ class DownloadEngine private constructor(private val appContext: Context) {
                         fxError = e
                     }
 
-                    if (!foundAny) {
-                        if (XAuthManager.hasRequiredCookies()) {
-                            updateScanStatus("@$username 세션 스캔 중")
-                            webViewFetcher.fetchUserMediaStream(
-                                screenName = username,
-                                maxPosts = settings.maxUserPosts,
-                                includeQuote = settings.includeQuotedMedia,
-                                onStatus = { status -> scope.launch { updateScanStatus(status) } },
-                                onPage = { pageItems, postsScanned ->
-                                    val filtered = pageItems
-                                        .filter { passesFilter(it, settings) }
-                                        .map { it.copy(id = "${it.id}_user", fromUserLink = true) }
-                                    if (filtered.isNotEmpty()) {
-                                        foundAny = true
-                                        enqueueResolvedMedia(filtered, downloadSemaphore)
-                                    }
-                                    stateMutex.withLock {
-                                        emitSnapshotLocked(detailOverride = "@$username · $postsScanned")
-                                    }
+                    if (collectedFx.isNotEmpty()) {
+                        enqueueResolvedMedia(collectedFx, downloadSemaphore)
+                    } else if (XAuthManager.hasRequiredCookies()) {
+                        val collectedWeb = ArrayList<MediaItem>()
+                        updateScanStatus("@$username 세션 스캔 중")
+                        webViewFetcher.fetchUserMediaStream(
+                            screenName = username,
+                            maxPosts = settings.maxUserPosts,
+                            includeQuote = settings.includeQuotedMedia,
+                            onStatus = { status -> scope.launch { updateScanStatus(status) } },
+                            onPage = { pageItems, postsScanned ->
+                                val filtered = pageItems
+                                    .filter { passesFilter(it, settings) }
+                                    .map { it.copy(id = "${it.id}_user", fromUserLink = true) }
+                                if (filtered.isNotEmpty()) {
+                                    collectedWeb.addAll(filtered)
                                 }
-                            )
-                            if (!foundAny) {
-                                addSyntheticFailure(
-                                    resolvedLink,
-                                    fxError?.message ?: "@$username 미디어 없음"
-                                )
+                                stateMutex.withLock {
+                                    emitSnapshotLocked(detailOverride = "@$username · $postsScanned · ${collectedWeb.size}개")
+                                }
                             }
-                        } else if (fxError == null || isAuthOrNotFoundError(fxError)) {
-                            addSyntheticFailure(
-                                link = resolvedLink,
-                                reason = "로그인 필요 · 탭하여 연동",
-                                needsLogin = true
-                            )
+                        )
+                        if (collectedWeb.isNotEmpty()) {
+                            enqueueResolvedMedia(collectedWeb, downloadSemaphore)
                         } else {
-                            throw fxError
+                            addSyntheticFailure(
+                                resolvedLink,
+                                fxError?.message ?: "@$username 미디어 없음"
+                            )
                         }
+                    } else if (fxError == null || isAuthOrNotFoundError(fxError)) {
+                        addSyntheticFailure(
+                            link = resolvedLink,
+                            reason = "로그인 필요 · 탭하여 연동",
+                            needsLogin = true
+                        )
+                    } else {
+                        throw fxError
                     }
                 }
 
@@ -452,54 +457,97 @@ class DownloadEngine private constructor(private val appContext: Context) {
         }
     }
 
+    private data class PreparedDownload(
+        val originalItem: MediaItem,
+        val actualItem: MediaItem,
+        val tmpFile: File,
+        val gifFallbackReason: String? = null
+    ) {
+        fun cleanup() {
+            runCatching { tmpFile.delete() }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun enqueueResolvedMedia(
         items: List<MediaItem>,
         downloadSemaphore: Semaphore
     ) {
-        val grouped = groupForOrderedSave(items)
-        val addedGroups = ArrayList<List<MediaItem>>()
+        val ordered = sortForOrderedSave(items)
+        val added = ArrayList<MediaItem>()
         stateMutex.withLock {
-            for (group in grouped) {
-                val groupAdded = ArrayList<MediaItem>()
-                for (item in group) {
-                    if (seenTaskIds.add(item.id)) {
-                        taskMap[item.id] = DownloadTask(
-                            id = item.id,
-                            media = item,
-                            status = DownloadStatus.QUEUED
-                        )
-                        groupAdded.add(item)
-                    }
-                }
-                if (groupAdded.isNotEmpty()) {
-                    addedGroups.add(groupAdded)
+            for (item in ordered) {
+                if (seenTaskIds.add(item.id)) {
+                    taskMap[item.id] = DownloadTask(
+                        id = item.id,
+                        media = item,
+                        status = DownloadStatus.QUEUED
+                    )
+                    added.add(item)
                 }
             }
-            if (addedGroups.isNotEmpty()) {
-                emitSnapshotLocked(isRunningOverride = true)
+            if (added.isNotEmpty()) {
+                emitSnapshotLocked(isRunningOverride = true, isScanningOverride = false)
             }
         }
+        if (added.isEmpty()) return
 
-        // Launch downloads concurrently across distinct posts as children of the caller job so
-        // cancelAll() stops them immediately. Within a multi-media post, save sequentially from
-        // last attachment to first so _ID/DATE_ADDED/DATE_TAKEN/DATE_MODIFIED all stay 1->2->3->4.
+        val settings = settingsStore.settings.value
+        val concurrency = settings.maxConcurrency.coerceIn(1, 4)
+
+        // Sliding window: download up to `concurrency` items in parallel to temp files in cacheDir,
+        // then commit them to MediaStore / SD card strictly ONE BY ONE in X upload order
+        // (oldest post first, and within each post last attachment first -> newest-first views
+        // show Post 0 [1,2,3,4], Post 1 [1,2,3,4] across every storage and sort mode).
         coroutineScope {
-            val jobs = addedGroups.map { group ->
-                launch {
-                    downloadSemaphore.withPermit {
-                        for (item in group) {
-                            downloadSingleItem(item)
+            val queue = Channel<Deferred<PreparedDownload?>>(
+                capacity = (concurrency - 2).coerceAtLeast(0)
+            )
+            val producer = launch {
+                try {
+                    for (item in added) {
+                        val deferred = async {
+                            prepareDownload(item, settings)
                         }
+                        queue.send(deferred)
+                    }
+                } finally {
+                    queue.close()
+                }
+            }
+            try {
+                for (deferred in queue) {
+                    val prepared = try {
+                        deferred.await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    commitPreparedDownload(prepared, settings)
+                }
+                producer.join()
+            } finally {
+                producer.cancel()
+                while (true) {
+                    val leftover = queue.tryReceive().getOrNull() ?: break
+                    if (leftover.isCompleted && !leftover.isCancelled) {
+                        runCatching { leftover.getCompleted()?.cleanup() }
+                    } else {
+                        leftover.cancel()
                     }
                 }
             }
-            jobs.forEach { it.join() }
         }
     }
 
     private suspend fun downloadSingleItem(item: MediaItem) {
         val settings = settingsStore.settings.value
+        val prepared = prepareDownload(item, settings) ?: return
+        commitPreparedDownload(prepared, settings)
+    }
 
+    private suspend fun prepareDownload(item: MediaItem, settings: UserSettings): PreparedDownload? {
         val chosenVariant = if (item.kind == MediaKind.VIDEO && item.videoVariants.isNotEmpty()) {
             VideoCodecCompat.pickBestVariant(item, settings.compatVideoCodec)
         } else {
@@ -546,7 +594,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                     )
                     emitSnapshotLocked()
                 }
-                return
+                return null
             }
         }
 
@@ -570,9 +618,16 @@ class DownloadEngine private constructor(private val appContext: Context) {
             listOfNotNull(effectiveItem.url, effectiveItem.fallbackUrl).distinct()
         }
         var lastError: Exception? = null
+        val currentJob = coroutineContext[Job]
 
         try {
+            appContext.cacheDir.mkdirs()
+            val token = "${item.id.hashCode().toUInt()}_${System.nanoTime()}"
+
             for ((idx, candidateUrl) in urlsToTry.withIndex()) {
+                val tmpDownload = File(appContext.cacheDir, "xdrop_ord_$token.tmp")
+                var tmpGif: File? = null
+                var handedOff = false
                 try {
                     val reqBuilder = Request.Builder()
                         .url(candidateUrl)
@@ -597,95 +652,84 @@ class DownloadEngine private constructor(private val appContext: Context) {
                             ?.substringBefore(';')
                             ?.trim()
                             ?.takeIf { it.startsWith("image/") || it.startsWith("video/") }
-                            ?: item.mimeType
+                            ?: effectiveItem.mimeType
 
                         val isActuallyMp4 = resolvedMime.startsWith("video/") ||
                             candidateUrl.contains(".mp4", ignoreCase = true)
+                        val maxDlPct = if (shouldConvertGif && isActuallyMp4) 40 else 90
 
-                        var gifFallbackReason: String? = null
-                        val (actualItem, saved) = if (shouldConvertGif && isActuallyMp4) {
-                            appContext.cacheDir.mkdirs()
-                            val token = item.id.hashCode().toUInt().toString()
-                            val tmpMp4 = File(appContext.cacheDir, "xdrop_gif_$token.mp4")
-                            val tmpGif = File(appContext.cacheDir, "xdrop_gif_$token.gif")
-                            try {
-                                FileOutputStream(tmpMp4).use { out ->
-                                    val buffer = ByteArray(32 * 1024)
-                                    var readBytes = 0L
-                                    var lastEmit = 0L
-                                    val input = body.byteStream()
-                                    while (true) {
-                                        val count = input.read(buffer)
-                                        if (count == -1) break
-                                        out.write(buffer, 0, count)
-                                        readBytes += count
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastEmit >= 350L) {
-                                            lastEmit = now
-                                            val pct = if (total > 0) ((readBytes * 40) / total).toInt().coerceIn(0, 40) else 20
-                                            updateTaskProgress(item.id, pct, readBytes, total)
-                                        }
-                                    }
-                                    out.flush()
+                        FileOutputStream(tmpDownload).use { out ->
+                            val buffer = ByteArray(32 * 1024)
+                            var readBytes = 0L
+                            var lastEmit = 0L
+                            val input = body.byteStream()
+                            while (true) {
+                                if (currentJob?.isActive == false) {
+                                    throw CancellationException("취소")
                                 }
+                                val count = input.read(buffer)
+                                if (count == -1) break
+                                out.write(buffer, 0, count)
+                                readBytes += count
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit >= 350L) {
+                                    lastEmit = now
+                                    val pct = if (total > 0) {
+                                        ((readBytes * maxDlPct) / total).toInt().coerceIn(0, maxDlPct)
+                                    } else {
+                                        maxDlPct / 2
+                                    }
+                                    updateTaskProgress(item.id, pct, readBytes, total)
+                                }
+                            }
+                            out.flush()
+                        }
 
-                                val currentJob = coroutineContext[Job]
-                                val converted = try {
-                                    gifConvertSemaphore.withPermit {
-                                        Mp4ToGifConverter.convertToFile(tmpMp4, tmpGif) { pct ->
-                                            if (currentJob?.isActive == false) {
-                                                throw CancellationException("취소")
-                                            }
-                                            val mapped = (40 + (pct * 55) / 100).coerceIn(40, 95)
-                                            updateTaskProgress(item.id, mapped, tmpMp4.length(), tmpMp4.length())
+                        if (shouldConvertGif && isActuallyMp4) {
+                            val gifFile = File(appContext.cacheDir, "xdrop_gif_$token.gif")
+                            tmpGif = gifFile
+                            var gifFallbackReason: String? = null
+                            val converted = try {
+                                gifConvertSemaphore.withPermit {
+                                    Mp4ToGifConverter.convertToFile(tmpDownload, gifFile) { pct ->
+                                        if (currentJob?.isActive == false) {
+                                            throw CancellationException("취소")
                                         }
+                                        val mapped = (40 + (pct * 50) / 100).coerceIn(40, 90)
+                                        updateTaskProgress(item.id, mapped, tmpDownload.length(), tmpDownload.length())
                                     }
-                                    val ok = tmpGif.exists() && tmpGif.length() > 0L
-                                    if (!ok && gifFallbackReason == null) {
-                                        gifFallbackReason = "빈 GIF 출력"
-                                    }
-                                    ok
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    gifFallbackReason = (e.message ?: e.javaClass.simpleName).take(160)
-                                    false
                                 }
+                                val ok = gifFile.exists() && gifFile.length() > 0L
+                                if (!ok) gifFallbackReason = "빈 GIF 출력"
+                                ok
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                gifFallbackReason = (e.message ?: e.javaClass.simpleName).take(160)
+                                false
+                            }
 
-                                if (converted) {
-                                    val gifSaved = tmpGif.inputStream().use { gifIn ->
-                                        saver.saveStream(
-                                            item = targetItem,
-                                            settings = settings,
-                                            inputStream = gifIn,
-                                            totalBytes = tmpGif.length()
-                                        ) { read, len ->
-                                            val pct = if (len > 0) (95 + ((read * 5) / len).toInt()).coerceIn(95, 100) else 98
-                                            updateTaskProgress(item.id, pct, read, len)
-                                        }
-                                    }
-                                    targetItem to gifSaved
-                                } else {
-                                    // Graceful fallback: save the downloaded MP4 untouched rather than failing
-                                    val fallbackMp4Item = item.copy(
-                                        mimeType = if (resolvedMime.startsWith("video/")) resolvedMime else "video/mp4"
-                                    )
-                                    val mp4Saved = tmpMp4.inputStream().use { mp4In ->
-                                        saver.saveStream(
-                                            item = fallbackMp4Item,
-                                            settings = settings,
-                                            inputStream = mp4In,
-                                            totalBytes = tmpMp4.length()
-                                        ) { read, len ->
-                                            val pct = if (len > 0) ((read * 100) / len).toInt().coerceIn(0, 100) else 100
-                                            updateTaskProgress(item.id, pct, read, len)
-                                        }
-                                    }
-                                    fallbackMp4Item to mp4Saved
-                                }
-                            } finally {
-                                runCatching { tmpMp4.delete() }
-                                runCatching { tmpGif.delete() }
+                            if (converted) {
+                                runCatching { tmpDownload.delete() }
+                                handedOff = true
+                                return PreparedDownload(
+                                    originalItem = item,
+                                    actualItem = targetItem,
+                                    tmpFile = gifFile,
+                                    gifFallbackReason = null
+                                )
+                            } else {
+                                runCatching { gifFile.delete() }
+                                val fallbackMp4Item = effectiveItem.copy(
+                                    mimeType = if (resolvedMime.startsWith("video/")) resolvedMime else "video/mp4"
+                                )
+                                handedOff = true
+                                return PreparedDownload(
+                                    originalItem = item,
+                                    actualItem = fallbackMp4Item,
+                                    tmpFile = tmpDownload,
+                                    gifFallbackReason = gifFallbackReason
+                                )
                             }
                         } else {
                             val matchedVariant = effectiveItem.videoVariants.firstOrNull { it.url == candidateUrl }
@@ -700,56 +744,26 @@ class DownloadEngine private constructor(private val appContext: Context) {
                             } else {
                                 effectiveItem.copy(mimeType = resolvedMime)
                             }
-                            val directSaved = saver.saveStream(
-                                item = directItem,
-                                settings = settings,
-                                inputStream = body.byteStream(),
-                                totalBytes = total
-                            ) { read, len ->
-                                val pct = if (len > 0) ((read * 100) / len).toInt().coerceIn(0, 100) else 0
-                                updateTaskProgress(item.id, pct, read, len)
-                            }
-                            directItem to directSaved
-                        }
-
-                        val finalQualityLabel = if (gifFallbackReason != null) {
-                            "MP4 · 변환실패($gifFallbackReason)"
-                        } else {
-                            actualItem.qualityLabel
-                        }
-
-                        stateMutex.withLock {
-                            taskMap[item.id] = DownloadTask(
-                                id = item.id,
-                                media = actualItem.copy(videoVariants = emptyList()),
-                                status = DownloadStatus.COMPLETED,
-                                progress = 100,
-                                bytesDownloaded = saved.bytesWritten,
-                                totalBytes = saved.bytesWritten,
-                                savedUri = saved.uri.toString(),
-                                errorMessage = gifFallbackReason?.let { "GIF 변환 실패: $it" }
+                            handedOff = true
+                            return PreparedDownload(
+                                originalItem = item,
+                                actualItem = directItem,
+                                tmpFile = tmpDownload,
+                                gifFallbackReason = null
                             )
-                            emitSnapshotLocked()
                         }
-
-                        settingsStore.addHistory(
-                            HistoryEntry(
-                                id = item.id,
-                                fileName = actualItem.fileName,
-                                username = actualItem.username,
-                                kind = actualItem.kind,
-                                qualityLabel = finalQualityLabel,
-                                savedUri = saved.uri.toString(),
-                                sourceUrl = actualItem.sourceUrl,
-                                thumbnailUrl = actualItem.thumbnailUrl,
-                                sizeBytes = saved.bytesWritten
-                            )
-                        )
-                        return
                     }
                 } catch (e: CancellationException) {
+                    if (!handedOff) {
+                        runCatching { tmpDownload.delete() }
+                        runCatching { tmpGif?.delete() }
+                    }
                     throw e
                 } catch (e: Exception) {
+                    if (!handedOff) {
+                        runCatching { tmpDownload.delete() }
+                        runCatching { tmpGif?.delete() }
+                    }
                     lastError = e
                     if (idx == urlsToTry.lastIndex) throw e
                 }
@@ -770,8 +784,82 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 )
                 emitSnapshotLocked()
             }
+            return null
         } finally {
             activeDownloads.decrementAndGet()
+        }
+    }
+
+    private suspend fun commitPreparedDownload(
+        prepared: PreparedDownload,
+        settings: UserSettings
+    ) {
+        val item = prepared.originalItem
+        val actualItem = prepared.actualItem
+        val gifFallbackReason = prepared.gifFallbackReason
+        try {
+            val saved = prepared.tmpFile.inputStream().use { input ->
+                saver.saveStream(
+                    item = actualItem,
+                    settings = settings,
+                    inputStream = input,
+                    totalBytes = prepared.tmpFile.length()
+                ) { read, len ->
+                    val pct = if (len > 0) (90 + ((read * 10) / len).toInt()).coerceIn(90, 100) else 95
+                    updateTaskProgress(item.id, pct, read, len)
+                }
+            }
+
+            val finalQualityLabel = if (gifFallbackReason != null) {
+                "MP4 · 변환실패($gifFallbackReason)"
+            } else {
+                actualItem.qualityLabel
+            }
+
+            stateMutex.withLock {
+                taskMap[item.id] = DownloadTask(
+                    id = item.id,
+                    media = actualItem.copy(videoVariants = emptyList()),
+                    status = DownloadStatus.COMPLETED,
+                    progress = 100,
+                    bytesDownloaded = saved.bytesWritten,
+                    totalBytes = saved.bytesWritten,
+                    savedUri = saved.uri.toString(),
+                    errorMessage = gifFallbackReason?.let { "GIF 변환 실패: $it" }
+                )
+                emitSnapshotLocked()
+            }
+
+            settingsStore.addHistory(
+                HistoryEntry(
+                    id = item.id,
+                    fileName = actualItem.fileName,
+                    username = actualItem.username,
+                    kind = actualItem.kind,
+                    qualityLabel = finalQualityLabel,
+                    savedUri = saved.uri.toString(),
+                    sourceUrl = actualItem.sourceUrl,
+                    thumbnailUrl = actualItem.thumbnailUrl,
+                    sizeBytes = saved.bytesWritten
+                )
+            )
+        } catch (e: CancellationException) {
+            stateMutex.withLock {
+                taskMap[item.id] = (taskMap[item.id] ?: DownloadTask(item.id, item))
+                    .copy(status = DownloadStatus.CANCELLED)
+                emitSnapshotLocked()
+            }
+            throw e
+        } catch (e: Exception) {
+            stateMutex.withLock {
+                taskMap[item.id] = (taskMap[item.id] ?: DownloadTask(item.id, item)).copy(
+                    status = DownloadStatus.FAILED,
+                    errorMessage = e.message ?: "저장 실패"
+                )
+                emitSnapshotLocked()
+            }
+        } finally {
+            prepared.cleanup()
         }
     }
 
@@ -964,22 +1052,26 @@ class DownloadEngine private constructor(private val appContext: Context) {
         private const val MAX_VISIBLE_TASKS = 200
         private const val MAX_RETAINED_TASKS = 1000
 
+        private val ATTACHMENT_INDEX_REGEX = Regex("""_(\d+)(?:_gif)?\.[A-Za-z0-9]+$""")
+
+        private fun extractAttachmentIndex(fileName: String): Int {
+            return ATTACHMENT_INDEX_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        }
+
         /**
-         * Groups media items sharing the same non-blank `statusId` (preserving post order) and
-         * reverses each multi-media group so the last attachment is saved first and attachment #1
-         * is saved last (receiving the newest `_ID`, `DATE_ADDED`, `DATE_TAKEN`, and `DATE_MODIFIED`).
+         * Sorts ALL media items (photos, videos, GIFs) so the oldest post is saved first and the
+         * newest post is saved last, and within each post the last attachment is saved first and
+         * attachment #1 is saved last. That guarantees newest-first views (Samsung Gallery,
+         * SD card SAF, My Files, Queue, History) all show Post 0 [1,2,3,4], Post 1 [1,2,3,4].
          */
-        internal fun groupForOrderedSave(items: List<MediaItem>): List<List<MediaItem>> {
-            val grouped = LinkedHashMap<String, MutableList<MediaItem>>()
-            var uniqueIdx = 0
-            for (item in items) {
-                val key = item.statusId?.takeIf { it.isNotBlank() }?.let { "s:$it" }
-                    ?: "u:${uniqueIdx++}"
-                grouped.getOrPut(key) { ArrayList() }.add(item)
-            }
-            return grouped.values.map { list ->
-                if (list.size > 1) list.asReversed() else list
-            }
+        internal fun sortForOrderedSave(items: List<MediaItem>): List<MediaItem> {
+            return items.sortedWith(
+                compareBy<MediaItem>(
+                    { if (it.uploadedAtMs > 0L) it.uploadedAtMs else Long.MAX_VALUE },
+                    { it.statusId?.toLongOrNull() ?: Long.MAX_VALUE },
+                    { -extractAttachmentIndex(it.fileName) }
+                )
+            )
         }
 
         @Volatile

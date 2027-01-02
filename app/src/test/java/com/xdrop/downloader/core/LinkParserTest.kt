@@ -669,29 +669,46 @@ class LinkParserTest {
     }
 
     @Test
-    fun groupsMultiMediaPostsInReverseOrderForSave() {
-        fun item(id: String, statusId: String?) = com.xdrop.downloader.data.MediaItem(
+    fun sortsAllPostsAndMediaInUploadOrder() {
+        fun item(
+            id: String,
+            statusId: String?,
+            fileName: String,
+            kind: MediaKind,
+            uploadedAtMs: Long
+        ) = com.xdrop.downloader.data.MediaItem(
             id = id,
-            url = "https://pbs.twimg.com/media/$id.jpg?name=orig",
-            kind = MediaKind.IMAGE,
-            fileName = "$id.jpg",
-            mimeType = "image/jpeg",
+            url = "https://pbs.twimg.com/media/$fileName",
+            kind = kind,
+            fileName = fileName,
+            mimeType = if (kind == MediaKind.VIDEO) "video/mp4" else "image/jpeg",
             username = "sample_user",
             statusId = statusId,
-            sourceUrl = "https://x.com/sample_user"
+            sourceUrl = "https://x.com/sample_user",
+            uploadedAtMs = uploadedAtMs
         )
 
-        val p1 = listOf(item("p1_1", "100"), item("p1_2", "100"), item("p1_3", "100"), item("p1_4", "100"))
-        val p2 = listOf(item("p2_1", "200"))
-        val direct = listOf(item("d1", null), item("d2", null))
+        val newerPhotos = listOf(
+            item("p2_1", "200", "u_200_1.jpg", MediaKind.IMAGE, 2000L),
+            item("p2_2", "200", "u_200_2.jpg", MediaKind.IMAGE, 1999L),
+            item("p2_3", "200", "u_200_3.jpg", MediaKind.IMAGE, 1998L),
+            item("p2_4", "200", "u_200_4.jpg", MediaKind.IMAGE, 1997L)
+        )
+        val olderMixed = listOf(
+            item("p1_1", "100", "u_100_1.mp4", MediaKind.VIDEO, 1000L),
+            item("p1_2", "100", "u_100_2.jpg", MediaKind.IMAGE, 999L)
+        )
+        val direct = listOf(
+            item("d1", null, "direct_1.jpg", MediaKind.IMAGE, 0L)
+        )
 
-        val grouped = DownloadEngine.groupForOrderedSave(p1 + p2 + direct)
-        assertEquals(4, grouped.size)
-        // Multi-media post saved 4 -> 3 -> 2 -> 1 so attachment #1 gets newest DATE_ADDED/_ID
-        assertEquals(listOf("p1_4", "p1_3", "p1_2", "p1_1"), grouped[0].map { it.id })
-        assertEquals(listOf("p2_1"), grouped[1].map { it.id })
-        assertEquals(listOf("d1"), grouped[2].map { it.id })
-        assertEquals(listOf("d2"), grouped[3].map { it.id })
+        val sorted = DownloadEngine.sortForOrderedSave(newerPhotos + olderMixed + direct)
+        // Saved oldest-first and last-attachment-first so newest-first views read:
+        // p2_1, p2_2, p2_3, p2_4, p1_1, p1_2
+        assertEquals(
+            listOf("p1_2", "p1_1", "p2_4", "p2_3", "p2_2", "p2_1", "d1"),
+            sorted.map { it.id }
+        )
     }
 
     @Test
